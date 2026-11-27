@@ -74,7 +74,6 @@ local Vextar = {
 		TriggerbotDelay = function(v) end,
 		NoRecoil = function(on)
 				LP:SetAttribute("VextarTestNoRecoil", on == true)
-			end
 		end,
 
 		ESPEnabled = function(on) end,
@@ -2097,7 +2096,6 @@ do
 	aimTarget:Toggle("Draw FOV", false, function(on) Vextar.Callbacks.AimbotDrawFOV(on) end)
 
 	-- Studio-only recoil test; the actual switch is consumed by GunRecoil.
-	if RunService:IsStudio() then
 		local weapon = Section(L, "Weapon")
 		LP:SetAttribute("VextarTestNoRecoil", false)
 		weapon:Toggle("No Recoil", false, function(on)
@@ -2106,7 +2104,6 @@ do
 		gui.Destroying:Connect(function()
 			LP:SetAttribute("VextarTestNoRecoil", false)
 		end)
-	end
 
 	local trig = Section(R, "Triggerbot")
 	local trigEnabled = trig:Toggle("Enabled", false, function(on) Vextar.Callbacks.TriggerbotEnabled(on) end)
