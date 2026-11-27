@@ -2578,20 +2578,51 @@ do
 	callbacks.AimbotDrawFOV = function(on) A.draw = on == true end
 	callbacks.AimbotFOVColor = function(color) A.color = color end
 
+	-- Late camera update for controlled testing of the game's FPS camera.
+	-- Set debugAim to false to disable diagnostic output.
+	local debugAim = true
+	local lastStatus, lastLog = nil, -math.huge
+	local function reportAim(status, camera)
+		if not debugAim or status == lastStatus then return end
+		local now = os.clock()
+		if now - lastLog < 1 then return end
+		lastStatus, lastLog = status, now
+		print(string.format("[Vextar/Aim] %s | Camera=%s | FOV=%.1f",
+			status, camera and camera.CameraType.Name or "none", A.fov))
+	end
+
 	local renderName = "VextarCombat_" .. game:GetService("HttpService"):GenerateGUID(false)
-	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local aimPriority = Enum.RenderPriority.Last.Value + 1
+	RunService:BindToRenderStep(renderName, aimPriority, function(dt)
 		local camera = workspace.CurrentCamera
 		drawFov(camera)
-		if not camera or not A.enabled or A.fov <= 0 or Vextar.Listening or UIS:GetFocusedTextBox() then return end
+		if not A.enabled then
+			if lastStatus then reportAim("disabled", camera) end
+			return
+		end
+		if not camera then reportAim("no camera", camera); return end
+		if A.fov <= 0 then reportAim("FOV is zero", camera); return end
+		if Vextar.Listening or UIS:GetFocusedTextBox() then
+			reportAim("input paused", camera)
+			return
+		end
 		local char = LP.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then return end
+		if not hum or hum.Health <= 0 then
+			reportAim("no living local Humanoid", camera)
+			return
+		end
 		local target = selectTarget(camera, char)
-		if not target then return end
+		if not target then reportAim("no valid target", camera); return end
 		local current = camera.CFrame
+		if (target.Position - current.Position).Magnitude <= 0.001 then
+			reportAim("target at camera origin", camera)
+			return
+		end
 		local goal = CFrame.lookAt(current.Position, target.Position)
 		local alpha = A.smoothing <= 1 and 1 or (1 - math.exp(-math.max(dt, 0) * 60 / A.smoothing))
 		camera.CFrame = current:Lerp(goal, math.clamp(alpha, 0, 1))
+		reportAim("camera updated", camera)
 	end)
 	gui.Destroying:Connect(function()
 		RunService:UnbindFromRenderStep(renderName)
