@@ -18,8 +18,7 @@ local Vextar = Loader.require("ui.core")
 local Movement = Loader.require("modules.movement")
 Movement.init(Vextar, State)
 
-local Esp = Loader.require("modules.esp")
-Esp.init(Vextar, State)
+
 
 -- дальше модули добавляются сюда:
 -- local Esp = Loader.require("modules.esp")
