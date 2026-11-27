@@ -61,6 +61,13 @@ local Vextar = {
 		AimbotWallCheck = function(on) end,
 		AimbotDrawFOV = function(on) end,
 		AimbotFOVColor = function(color) end,
+		SilentEnabled = function(on) end,
+		SilentFOV = function(v) end,
+		SilentHitChance = function(v) end,
+		SilentHeadChance = function(v) end,
+		SilentWallCheck = function(on) end,
+		SilentPlayers = function(on) end,
+		SilentBots = function(on) end,
 		TriggerbotEnabled = function(on) end,
 		TriggerbotDelay = function(v) end,
 
@@ -1977,6 +1984,17 @@ do
 	trig:Slider("Delay", { Min = 0, Max = 500, Default = 0, Suffix = "ms" }, function(v) Vextar.Callbacks.TriggerbotDelay(v) end)
 	trig:Keybind("Trigger Key", nil, nil)
 	linkBind("Trigger Key", trigEnabled)
+
+	local silent = Section(R, "Silent Aimbot")
+	local silentEnabled = silent:Toggle("Enabled", false, function(on) Vextar.Callbacks.SilentEnabled(on) end)
+	silent:Keybind("Silent Key", nil, nil)
+	linkBind("Silent Key", silentEnabled)
+	silent:Slider("FOV", { Min = 0, Max = 500, Default = 160, Suffix = " px" }, function(v) Vextar.Callbacks.SilentFOV(v) end)
+	silent:Slider("Hit Chance", { Min = 0, Max = 100, Default = 85, Suffix = "%" }, function(v) Vextar.Callbacks.SilentHitChance(v) end)
+	silent:Slider("Head Chance", { Min = 0, Max = 100, Default = 55, Suffix = "%" }, function(v) Vextar.Callbacks.SilentHeadChance(v) end)
+	silent:Toggle("Wall Check", true, function(on) Vextar.Callbacks.SilentWallCheck(on) end)
+	silent:Toggle("Players", true, function(on) Vextar.Callbacks.SilentPlayers(on) end)
+	silent:Toggle("Bots", true, function(on) Vextar.Callbacks.SilentBots(on) end)
 end
 
 --// ============================================================
@@ -2629,6 +2647,168 @@ do
 		fovGui:Destroy()
 	end)
 	Vextar.Combat = A
+end
+
+--// ============================================================
+--// Combat: Silent Aimbot (Voxel Wars test)
+--// ============================================================
+do
+	local RS = game:GetService("ReplicatedStorage")
+	local CFG = {
+		enabled = false, fov = 160, hitChance = 85, headChance = 55,
+		wallcheck = true, players = true, bots = true,
+	}
+	local FIRE = {}
+	local Ballistics
+	local installed = false
+	local destroyed = false
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function alive(model)
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		return hum and hum.Health > 0 and model:GetAttribute("Alive") ~= false
+	end
+
+	local function pick()
+		local cam = workspace.CurrentCamera
+		if not cam or CFG.fov <= 0 then return nil end
+		local center, best, bestDist = cam.ViewportSize / 2, nil, CFG.fov
+		local myTeam = tostring(LP.Team)
+		local function consider(model)
+			local root = model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart")
+			if not root or not alive(model) then return end
+			local p, on = cam:WorldToViewportPoint(root.Position)
+			if not on then return end
+			local d = (Vector2.new(p.X, p.Y) - center).Magnitude
+			if d >= bestDist then return end
+			if CFG.wallcheck then
+				local excluded = { model }
+				if LP.Character then table.insert(excluded, LP.Character) end
+				params.FilterDescendantsInstances = excluded
+				if workspace:Raycast(cam.CFrame.Position, root.Position - cam.CFrame.Position, params) then return end
+			end
+			best, bestDist = model, d
+		end
+		if CFG.players then
+			for _, pl in ipairs(Players:GetPlayers()) do
+				if pl ~= LP and pl.Character and (pl.Team == nil or pl.Team ~= LP.Team) then consider(pl.Character) end
+			end
+		end
+		local rigs = CFG.bots and workspace:FindFirstChild("BotRigs")
+		if rigs then
+			for _, m in ipairs(rigs:GetChildren()) do
+				if m:GetAttribute("Team") ~= myTeam then consider(m) end
+			end
+		end
+		return best
+	end
+
+	local function rewrite(name, a, count)
+		local muzzle = a[1]
+		if typeof(muzzle) ~= "Vector3" or typeof(a[2]) ~= "Vector3" then return end
+		if math.random(100) > CFG.hitChance then return end
+		local model = pick()
+		if not model then return end
+		local part = model:FindFirstChild(math.random(100) <= CFG.headChance and "Head" or "UpperTorso")
+		if not part then return end
+
+		local speed, arc = Ballistics.SPEED or 1700, nil
+		if name == "FireSniper" then
+			local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+			speed = Ballistics.RIFLE_SPEED * ((tool and tonumber(tool:GetAttribute("GsVelocity"))) or 1)
+			arc = Ballistics.RIFLE_ARC
+		end
+
+		local point = part.Position + Vector3.new(math.random(-12, 12), math.random(-12, 12), math.random(-12, 12)) / 100
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if root and root.AssemblyLinearVelocity.Magnitude > 0.5 then
+			local dist = (point - muzzle).Magnitude
+			local ok, t = pcall(Ballistics.flightTime, dist, speed, arc)
+			point += root.AssemblyLinearVelocity * (ok and t or dist / speed)
+		end
+
+		local delta = point - muzzle
+		if delta.Magnitude <= 0.001 then return end
+		local plain = delta.Unit
+		local aim = plain
+		if name == "FireSniper" then
+			local ok, v = pcall(Ballistics.launch, muzzle, point, speed, arc)
+			if ok and typeof(v) == "Vector3" and v.Magnitude > 0.5 then aim = v.Unit end
+		end
+
+		if name == "FireShotgun" then
+			for i = 3, count do if typeof(a[i]) == "Vector3" then a[i] = plain end end
+		else
+			a[2] = aim
+			if typeof(a[4]) == "Vector3" then a[4] = plain end
+			if typeof(a[5]) == "number" then a[5] = 0 end
+		end
+	end
+
+	local function install()
+		if installed then return end
+		assert(type(hookmetamethod) == "function" and type(newcclosure) == "function"
+			and type(getnamecallmethod) == "function" and type(setnamecallmethod) == "function",
+			"required hook APIs unavailable")
+		local voxel = assert(RS:FindFirstChild("Voxel"), "ReplicatedStorage.Voxel unavailable")
+		local remotes = assert(voxel:FindFirstChild("Remotes"), "Voxel.Remotes unavailable")
+		local ballisticModule = assert(voxel:FindFirstChild("Ballistics"), "Voxel.Ballistics unavailable")
+		Ballistics = require(ballisticModule)
+		table.clear(FIRE)
+		for _, n in ipairs({ "FireRifle", "FireSMG", "FireLMG", "FirePistol", "FireDMR", "FireSniper", "FireShotgun" }) do
+			local r = remotes:FindFirstChild(n)
+			if r then FIRE[r] = n end
+		end
+		assert(next(FIRE) ~= nil, "weapon remotes unavailable")
+		if destroyed then return end
+		local old
+		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if CFG.enabled and not destroyed then
+				local method = getnamecallmethod()
+				local name = method == "FireServer" and FIRE[self]
+				if name then
+					local a = table.pack(...)
+					local ok = pcall(rewrite, name, a, a.n)
+					setnamecallmethod(method)
+					if ok then return old(self, table.unpack(a, 1, a.n)) end
+				end
+			end
+			return old(self, ...)
+		end))
+		installed = true
+	end
+
+	local callbacks = Vextar.Callbacks
+	local installing = false
+	callbacks.SilentEnabled = function(on)
+		if destroyed then return end
+		CFG.enabled = on == true
+		if not CFG.enabled or installed or installing then return end
+		installing = true
+		local ok, err = pcall(install)
+		installing = false
+		if not ok then
+			CFG.enabled = false
+			warn("[Vextar/Silent] " .. tostring(err) .. " | toggle off/on to retry")
+			local reg = Vextar.Registry["Silent Aimbot/Enabled"]
+			if reg and reg.obj then
+				local bind = reg.obj.Bind
+				if bind and bind.active then resetBind(bind) else reg.obj:Set(false, true) end
+			end
+		end
+	end
+	callbacks.SilentFOV = function(v) CFG.fov = math.clamp(v, 0, 500) end
+	callbacks.SilentHitChance = function(v) CFG.hitChance = math.clamp(v, 0, 100) end
+	callbacks.SilentHeadChance = function(v) CFG.headChance = math.clamp(v, 0, 100) end
+	callbacks.SilentWallCheck = function(on) CFG.wallcheck = on == true end
+	callbacks.SilentPlayers = function(on) CFG.players = on == true end
+	callbacks.SilentBots = function(on) CFG.bots = on == true end
+	gui.Destroying:Connect(function()
+		destroyed = true
+		CFG.enabled = false
+	end)
+	Vextar.Silent = CFG
 end
 
 return Vextar
