@@ -72,6 +72,11 @@ local Vextar = {
 		SilentBots = function(on) end,
 		TriggerbotEnabled = function(on) end,
 		TriggerbotDelay = function(v) end,
+		NoRecoil = function(on)
+			if RunService:IsStudio() then
+				LP:SetAttribute("VextarTestNoRecoil", on == true)
+			end
+		end,
 
 		ESPEnabled = function(on) end,
 		ESPBoxes = function(on) end,
@@ -2091,6 +2096,18 @@ do
 	aimTarget:Toggle("Team Check", false, function(on) Vextar.Callbacks.AimbotTeamCheck(on) end)
 	aimTarget:Toggle("Wall Check", false, function(on) Vextar.Callbacks.AimbotWallCheck(on) end)
 	aimTarget:Toggle("Draw FOV", false, function(on) Vextar.Callbacks.AimbotDrawFOV(on) end)
+
+	-- Studio-only recoil test; the actual switch is consumed by GunRecoil.
+	if RunService:IsStudio() then
+		local weapon = Section(L, "Weapon")
+		LP:SetAttribute("VextarTestNoRecoil", false)
+		weapon:Toggle("No Recoil", false, function(on)
+			Vextar.Callbacks.NoRecoil(on)
+		end)
+		gui.Destroying:Connect(function()
+			LP:SetAttribute("VextarTestNoRecoil", false)
+		end)
+	end
 
 	local trig = Section(R, "Triggerbot")
 	local trigEnabled = trig:Toggle("Enabled", false, function(on) Vextar.Callbacks.TriggerbotEnabled(on) end)
