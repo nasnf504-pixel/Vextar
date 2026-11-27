@@ -63,6 +63,8 @@ local Vextar = {
 		AimbotFOVColor = function(color) end,
 		SilentEnabled = function(on) end,
 		SilentFOV = function(v) end,
+		SilentDrawFOV = function(on) end,
+		SilentFOVColor = function(color) end,
 		SilentHitChance = function(v) end,
 		SilentHeadChance = function(v) end,
 		SilentWallCheck = function(on) end,
@@ -1992,9 +1994,11 @@ do
 	silent:Slider("FOV", { Min = 0, Max = 500, Default = 160, Suffix = " px" }, function(v) Vextar.Callbacks.SilentFOV(v) end)
 	silent:Slider("Hit Chance", { Min = 0, Max = 100, Default = 85, Suffix = "%" }, function(v) Vextar.Callbacks.SilentHitChance(v) end)
 	silent:Slider("Head Chance", { Min = 0, Max = 100, Default = 55, Suffix = "%" }, function(v) Vextar.Callbacks.SilentHeadChance(v) end)
+	silent:Colorpicker("FOV Color", Color3.fromRGB(205, 70, 70), function(color) Vextar.Callbacks.SilentFOVColor(color) end)
 	silent:Toggle("Wall Check", true, function(on) Vextar.Callbacks.SilentWallCheck(on) end)
 	silent:Toggle("Players", true, function(on) Vextar.Callbacks.SilentPlayers(on) end)
 	silent:Toggle("Bots", true, function(on) Vextar.Callbacks.SilentBots(on) end)
+	silent:Toggle("Draw FOV", false, function(on) Vextar.Callbacks.SilentDrawFOV(on) end)
 end
 
 --// ============================================================
@@ -2657,7 +2661,30 @@ do
 	local CFG = {
 		enabled = false, fov = 160, hitChance = 85, headChance = 55,
 		wallcheck = true, players = true, bots = true,
+		drawFov = false, fovColor = Color3.fromRGB(205, 70, 70),
 	}
+	-- Independent visual overlay; does not change aiming or shot logic.
+	local silentFovGui = mk("ScreenGui", {
+		Name = "VextarSilentFOVOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = gui.DisplayOrder - 1, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Enabled = false,
+	}, gui.Parent)
+	local silentRing = Frame({
+		Name = "FOV", AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+		BackgroundTransparency = 1, Active = false, Visible = false,
+	}, silentFovGui)
+	mk("UICorner", { CornerRadius = UDim.new(0.5, 0) }, silentRing)
+	local silentRingStroke = Stroke(silentRing, CFG.fovColor, 1)
+	local function updateSilentFov()
+		local visible = CFG.drawFov and CFG.fov > 0 and workspace.CurrentCamera ~= nil
+		silentRing.Size = UDim2.fromOffset(CFG.fov * 2, CFG.fov * 2)
+		silentRingStroke.Color = CFG.fovColor
+		silentRing.Visible = visible
+		silentFovGui.Enabled = visible
+	end
+	local silentCameraConnection = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(updateSilentFov)
+	updateSilentFov()
 	local FIRE = {}
 	local Ballistics
 	local installed = false
@@ -2859,7 +2886,18 @@ do
 			refresh()
 		end
 	end
-	callbacks.SilentFOV = function(v) CFG.fov = math.clamp(v, 0, 500) end
+	callbacks.SilentFOV = function(v)
+		CFG.fov = math.clamp(v, 0, 500)
+		updateSilentFov()
+	end
+	callbacks.SilentDrawFOV = function(on)
+		CFG.drawFov = on == true
+		updateSilentFov()
+	end
+	callbacks.SilentFOVColor = function(color)
+		CFG.fovColor = color
+		updateSilentFov()
+	end
 	callbacks.SilentHitChance = function(v) CFG.hitChance = math.clamp(v, 0, 100) end
 	callbacks.SilentHeadChance = function(v) CFG.headChance = math.clamp(v, 0, 100) end
 	callbacks.SilentWallCheck = function(on) CFG.wallcheck = on == true end
@@ -2869,6 +2907,8 @@ do
 		destroyed = true
 		CFG.enabled = false
 		heartbeat:Disconnect()
+		silentCameraConnection:Disconnect()
+		silentFovGui:Destroy()
 	end)
 	Vextar.Silent = CFG
 	Vextar.SilentDiagnostics = stats
