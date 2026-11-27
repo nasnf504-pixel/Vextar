@@ -353,6 +353,58 @@ local function renderBind(bind)
 	renderBindRef(bind)
 end
 
+local function CreateActionGate(callback)
+    local enabled = false
+    local hasKey = false
+    local mode = "Hold"
+    local active = false
+    local running = false
+
+    local Gate = {}
+
+    local function update()
+        local nextState = enabled and (
+            not hasKey or mode == "None" or active
+        )
+
+        if running == nextState then
+            return
+        end
+
+        running = nextState
+        callback(running)
+    end
+
+    function Gate:SetEnabled(value)
+        enabled = value == true
+        active = false
+        update()
+    end
+
+    function Gate:SetKey(key)
+        hasKey = key ~= nil
+        active = false
+        update()
+    end
+
+    function Gate:SetMode(value)
+        mode = value
+        active = false
+        update()
+    end
+
+    function Gate:SetActive(value)
+        active = enabled and value == true
+        update()
+    end
+
+    function Gate:Get()
+        return running
+    end
+
+    return Gate
+end
+
 --// ============================================================
 --// Elements
 --// ============================================================
