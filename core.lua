@@ -2662,6 +2662,12 @@ do
 	local Ballistics
 	local installed = false
 	local destroyed = false
+	local installing = false
+	local lastAttempt = -math.huge
+	local lastReport = 0
+	local dependencyFolder, dependencyModule
+	local stats = { calls = 0, redirected = 0, last = "idle", error = nil }
+	local weaponNames = { "FireRifle", "FireSMG", "FireLMG", "FirePistol", "FireDMR", "FireSniper", "FireShotgun" }
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 
@@ -2706,12 +2712,12 @@ do
 
 	local function rewrite(name, a, count)
 		local muzzle = a[1]
-		if typeof(muzzle) ~= "Vector3" or typeof(a[2]) ~= "Vector3" then return end
-		if math.random(100) > CFG.hitChance then return end
+		if typeof(muzzle) ~= "Vector3" or typeof(a[2]) ~= "Vector3" then return false, "unexpected shot arguments" end
+		if math.random(100) > CFG.hitChance then return false, "hit chance roll" end
 		local model = pick()
-		if not model then return end
+		if not model then return false, "no valid target" end
 		local part = model:FindFirstChild(math.random(100) <= CFG.headChance and "Head" or "UpperTorso")
-		if not part then return end
+		if not part or not part:IsA("BasePart") then return false, "target part missing" end
 
 		local speed, arc = Ballistics.SPEED or 1700, nil
 		if name == "FireSniper" then
@@ -2729,7 +2735,7 @@ do
 		end
 
 		local delta = point - muzzle
-		if delta.Magnitude <= 0.001 then return end
+		if delta.Magnitude <= 0.001 then return false, "zero direction" end
 		local plain = delta.Unit
 		local aim = plain
 		if name == "FireSniper" then
@@ -2744,6 +2750,32 @@ do
 			if typeof(a[4]) == "Vector3" then a[4] = plain end
 			if typeof(a[5]) == "number" then a[5] = 0 end
 		end
+		return true, "redirected"
+	end
+
+	local function refreshDependencies()
+		local voxel = RS:FindFirstChild("Voxel")
+		local remotes = voxel and voxel:FindFirstChild("Remotes")
+		local ballisticModule = voxel and voxel:FindFirstChild("Ballistics")
+		if not remotes or not ballisticModule then
+			table.clear(FIRE)
+			dependencyFolder, dependencyModule, Ballistics = nil, nil, nil
+			return false, "waiting for Voxel.Remotes / Ballistics"
+		end
+		if dependencyModule ~= ballisticModule or not Ballistics then
+			Ballistics = require(ballisticModule)
+			assert(type(Ballistics) == "table", "Ballistics did not return a table")
+			dependencyModule = ballisticModule
+		end
+		local mapped = {}
+		for _, n in ipairs(weaponNames) do
+			local r = remotes:FindFirstChild(n)
+			if r then mapped[r] = n end
+		end
+		FIRE = mapped
+		dependencyFolder = remotes
+		if not next(FIRE) then return false, "waiting for weapon remotes" end
+		return true
 	end
 
 	local function install()
@@ -2751,51 +2783,80 @@ do
 		assert(type(hookmetamethod) == "function" and type(newcclosure) == "function"
 			and type(getnamecallmethod) == "function" and type(setnamecallmethod) == "function",
 			"required hook APIs unavailable")
-		local voxel = assert(RS:FindFirstChild("Voxel"), "ReplicatedStorage.Voxel unavailable")
-		local remotes = assert(voxel:FindFirstChild("Remotes"), "Voxel.Remotes unavailable")
-		local ballisticModule = assert(voxel:FindFirstChild("Ballistics"), "Voxel.Ballistics unavailable")
-		Ballistics = require(ballisticModule)
-		table.clear(FIRE)
-		for _, n in ipairs({ "FireRifle", "FireSMG", "FireLMG", "FirePistol", "FireDMR", "FireSniper", "FireShotgun" }) do
-			local r = remotes:FindFirstChild(n)
-			if r then FIRE[r] = n end
-		end
-		assert(next(FIRE) ~= nil, "weapon remotes unavailable")
 		if destroyed then return end
 		local old
 		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 			if CFG.enabled and not destroyed then
 				local method = getnamecallmethod()
 				local name = method == "FireServer" and FIRE[self]
-				if name then
+				if name and Ballistics then
+					stats.calls += 1
 					local a = table.pack(...)
-					local ok = pcall(rewrite, name, a, a.n)
+					local ok, changed, reason = pcall(rewrite, name, a, a.n)
 					setnamecallmethod(method)
-					if ok then return old(self, table.unpack(a, 1, a.n)) end
+					if ok then
+						stats.last = name .. ": " .. tostring(reason)
+						if changed then
+							stats.redirected += 1
+							return old(self, table.unpack(a, 1, a.n))
+						end
+					else
+						stats.error = tostring(changed)
+						stats.last = name .. ": rewrite error"
+					end
 				end
 			end
 			return old(self, ...)
 		end))
 		installed = true
+		print("[Vextar/Silent] hook installed")
 	end
 
+	local function refresh()
+		if installing or destroyed then return end
+		installing = true
+		lastAttempt = os.clock()
+		task.spawn(function()
+			local ok, ready, reason = pcall(refreshDependencies)
+			if not destroyed and CFG.enabled then
+				if not ok then
+					stats.error = tostring(ready)
+				elseif not ready then
+					stats.last = tostring(reason)
+				else
+					local hookOK, hookErr = pcall(install)
+					if not hookOK then stats.error = tostring(hookErr) end
+				end
+			end
+			installing = false
+		end)
+	end
+
+	local heartbeat = RunService.Heartbeat:Connect(function()
+		if destroyed or not CFG.enabled then return end
+		local now = os.clock()
+		if now - lastAttempt >= 2 then refresh() end
+		if now - lastReport >= 5 then
+			lastReport = now
+			local count = 0
+			for _ in pairs(FIRE) do count += 1 end
+			print(string.format("[Vextar/Silent] hook=%s remotes=%d calls=%d redirected=%d last=%s",
+				tostring(installed), count, stats.calls, stats.redirected, stats.last))
+			if stats.error then
+				warn("[Vextar/Silent] " .. stats.error)
+				stats.error = nil
+			end
+		end
+	end)
+
 	local callbacks = Vextar.Callbacks
-	local installing = false
 	callbacks.SilentEnabled = function(on)
 		if destroyed then return end
 		CFG.enabled = on == true
-		if not CFG.enabled or installed or installing then return end
-		installing = true
-		local ok, err = pcall(install)
-		installing = false
-		if not ok then
-			CFG.enabled = false
-			warn("[Vextar/Silent] " .. tostring(err) .. " | toggle off/on to retry")
-			local reg = Vextar.Registry["Silent Aimbot/Enabled"]
-			if reg and reg.obj then
-				local bind = reg.obj.Bind
-				if bind and bind.active then resetBind(bind) else reg.obj:Set(false, true) end
-			end
+		if CFG.enabled then
+			stats.calls, stats.redirected, stats.last, stats.error = 0, 0, "enabled", nil
+			lastReport = os.clock()
+			refresh()
 		end
 	end
 	callbacks.SilentFOV = function(v) CFG.fov = math.clamp(v, 0, 500) end
@@ -2807,8 +2868,10 @@ do
 	gui.Destroying:Connect(function()
 		destroyed = true
 		CFG.enabled = false
+		heartbeat:Disconnect()
 	end)
 	Vextar.Silent = CFG
+	Vextar.SilentDiagnostics = stats
 end
 
 return Vextar
