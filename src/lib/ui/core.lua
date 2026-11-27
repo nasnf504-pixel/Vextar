@@ -898,16 +898,34 @@ function Vextar._onKeybindChanged(name, key)
 end
 
 local function fireBind(bind, down)
-	if bind.mode == "None" or not bind.key then return end
-	if bind.mode == "Hold" then
-		if bind.active == down then return end
-		bind.active = down
-	elseif bind.mode == "Toggle" then
-		if not down then return end
-		bind.active = not bind.active
-	end
-	renderBind(bind)
-	if bind.cb then pcall(bind.cb, bind.active, bind.key) end
+    if bind.mode == "None" or not bind.key then
+        return
+    end
+
+    if bind.mode == "Hold" then
+        if bind.active == down then
+            return
+        end
+
+        bind.active = down
+
+    elseif bind.mode == "Toggle" then
+        if not down then
+            return
+        end
+
+        bind.active = not bind.active
+    end
+
+    renderBind(bind)
+
+    if bind.cb then
+        local ok, err = pcall(bind.cb, bind.active, bind.key)
+
+        if not ok then
+            warn("[Vextar] Bind error:", bind.name, err)
+        end
+    end
 end
 
 UIS.InputBegan:Connect(function(i, gp)
