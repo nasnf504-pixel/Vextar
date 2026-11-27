@@ -1072,8 +1072,10 @@ local espModel = nil
 local function getEspSourceModel()
 	local char = LP.Character
 	if char then
+		local wasArchivable = char.Archivable
 		char.Archivable = true
 		local ok, c = pcall(function() return char:Clone() end)
+		char.Archivable = wasArchivable
 		if ok and c then return c end
 	end
 	local ok, m = pcall(function()
@@ -1134,7 +1136,9 @@ local function refreshEspModel()
 
 	local boxCF, boxSize = model:GetBoundingBox()
 	local center = boxCF.Position
-	local dist = (boxSize.Y / 2) / math.tan(math.rad(vpCam.FieldOfView / 2)) * 1.75 + boxSize.Z
+	local aspect = 188 / 446
+	local tangent = math.tan(math.rad(vpCam.FieldOfView / 2))
+	local dist = math.max(boxSize.Y / 2, boxSize.X / (2 * aspect)) / tangent * 1.25 + boxSize.Z / 2
 	vpCam.CFrame = CFrame.lookAt(center + Vector3.new(0, 0, -dist), center)
 
 	espModel = model
@@ -1147,10 +1151,207 @@ task.spawn(function()
 end)
 LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
 
-local _origEspEnabled = Vextar.Callbacks.ESPEnabled
-Vextar.Callbacks.ESPEnabled = function(on)
-	espPreview.Visible = on and true or false
-	if _origEspEnabled then _origEspEnabled(on) end
+-- Preview-only renderer: all geometry belongs to the avatar clone in WorldModel.
+do
+	local P = {
+		enabled = false, boxes = false, skeleton = false, name = false,
+		health = false, distance = false, chams = false, tracer = false,
+		style = "2D", tracerFrom = "Top", transparency = 0, textSize = 8,
+		boxColor = WHITE, skeletonColor = WHITE, textColor = WHITE,
+		chamsColor = Color3.fromRGB(255, 60, 60),
+	}
+	local overlay = espSlots.Box.Parent
+	overlay.ClipsDescendants = true
+	local boxStroke = espSlots.Box:FindFirstChildOfClass("UIStroke")
+	local boxLines, boneLines, tracerLines = {}, {}, {}
+	local boxEdges = {
+		{1,2},{2,3},{3,4},{4,1}, {5,6},{6,7},{7,8},{8,5},
+		{1,5},{2,6},{3,7},{4,8},
+	}
+	local signs = {
+		{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
+		{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1},
+	}
+	local r15 = {
+		{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},
+		{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},
+		{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},
+		{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},
+		{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"},
+	}
+	local r6 = {
+		{"Head","Torso"},{"Torso","Left Arm"},{"Torso","Right Arm"},
+		{"Torso","Left Leg"},{"Torso","Right Leg"},
+	}
+	local function hideLines(pool)
+		for _, line in pairs(pool) do line.Visible = false end
+	end
+	local function drawLine(pool, index, a, b, color, z)
+		if not a or not b then return end
+		local d = b - a
+		if d.Magnitude < 0.1 then return end
+		local line = pool[index]
+		if not line then
+			line = Frame({
+				AnchorPoint = Vector2.new(0.5, 0.5), Active = false,
+				BackgroundColor3 = color, ZIndex = z or 6,
+			}, overlay)
+			pool[index] = line
+		end
+		local middle = (a + b) / 2
+		line.Position = UDim2.fromOffset(middle.X, middle.Y)
+		line.Size = UDim2.fromOffset(d.Magnitude, 1)
+		line.Rotation = math.deg(math.atan2(d.Y, d.X))
+		line.BackgroundColor3 = color
+		line.Visible = true
+	end
+	-- ViewportFrame cameras do not reliably report their own render size.
+	local function project(point, size)
+		local p = vpCam.CFrame:PointToObjectSpace(point)
+		local depth = -p.Z
+		if depth <= 0.01 then return nil end
+		local f = size.Y / (2 * math.tan(math.rad(vpCam.FieldOfView / 2)))
+		return Vector2.new(size.X / 2 + p.X * f / depth, size.Y / 2 - p.Y * f / depth)
+	end
+	local function updateVisibility()
+		espPreview.Visible = P.enabled and window.Visible
+	end
+	local function clearOverlay()
+		espSlots.Box.Visible = false
+		espSlots.Name.Visible = false
+		espSlots.HealthBg.Visible = false
+		espSlots.HealthFill.Visible = false
+		espSlots.Distance.Visible = false
+		hideLines(boxLines)
+		hideLines(boneLines)
+		hideLines(tracerLines)
+	end
+	local function drawPreview()
+		if not espPreview.Visible then return end
+		clearOverlay()
+		if not espModel or not espModel.Parent then return end
+		local size = viewport.AbsoluteSize
+		if size.X < 2 or size.Y < 2 then return end
+		local cf, extents = espModel:GetBoundingBox()
+		local half = extents / 2
+		local points = {}
+		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+		for i, sign in ipairs(signs) do
+			local p = project(cf:PointToWorldSpace(Vector3.new(half.X * sign[1], half.Y * sign[2], half.Z * sign[3])), size)
+			if not p then return end
+			points[i] = p
+			minX, minY = math.min(minX, p.X), math.min(minY, p.Y)
+			maxX, maxY = math.max(maxX, p.X), math.max(maxY, p.Y)
+		end
+		local w, h = maxX - minX, maxY - minY
+		local middle = (minX + maxX) / 2
+		if P.boxes then
+			if P.style == "3D" then
+				for i, edge in ipairs(boxEdges) do
+					drawLine(boxLines, i, points[edge[1]], points[edge[2]], P.boxColor)
+				end
+			elseif P.style == "Corner" then
+				local dx, dy = w * 0.25, h * 0.25
+				local corners = {
+					{minX,minY,1,1},{maxX,minY,-1,1},
+					{minX,maxY,1,-1},{maxX,maxY,-1,-1},
+				}
+				for i, c in ipairs(corners) do
+					local a = Vector2.new(c[1], c[2])
+					drawLine(boxLines, i*2-1, a, a + Vector2.new(dx*c[3],0), P.boxColor)
+					drawLine(boxLines, i*2, a, a + Vector2.new(0,dy*c[4]), P.boxColor)
+				end
+			else
+				espSlots.Box.Position = UDim2.fromOffset(minX, minY)
+				espSlots.Box.Size = UDim2.fromOffset(w, h)
+				boxStroke.Color = P.boxColor
+				espSlots.Box.Visible = true
+			end
+		end
+		if P.skeleton then
+			local links = espModel:FindFirstChild("UpperTorso") and r15 or r6
+			for i, pair in ipairs(links) do
+				local a, b = espModel:FindFirstChild(pair[1]), espModel:FindFirstChild(pair[2])
+				if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+					drawLine(boneLines, i, project(a.Position,size), project(b.Position,size), P.skeletonColor, 7)
+				end
+			end
+		end
+		local labelH = P.textSize + 4
+		if P.name then
+			local label = espSlots.Name
+			label.Text = LP.Name
+			label.TextSize = P.textSize
+			label.TextColor3 = P.textColor
+			label.TextStrokeTransparency = 0.4
+			label.Position = UDim2.fromOffset(0, math.max(0, minY-labelH-2))
+			label.Size = UDim2.fromOffset(size.X, labelH)
+			label.Visible = true
+		end
+		if P.health then
+			local bg, fill = espSlots.HealthBg, espSlots.HealthFill
+			-- Fixed sample health for visual testing, not a live player overlay.
+			local fraction = 0.75
+			bg.Position = UDim2.fromOffset(minX-7, minY)
+			bg.Size = UDim2.fromOffset(4, h)
+			fill.AnchorPoint = Vector2.new(0,1)
+			fill.Position = UDim2.fromScale(0,1)
+			fill.Size = UDim2.fromScale(1,fraction)
+			fill.BackgroundColor3 = Color3.fromRGB(220,55,55):Lerp(Color3.fromRGB(80,220,80),fraction)
+			bg.Visible, fill.Visible = true, true
+		end
+		if P.distance then
+			local label = espSlots.Distance
+			label.Text = "25 studs"
+			label.TextSize = P.textSize
+			label.TextColor3 = P.textColor
+			label.TextStrokeTransparency = 0.4
+			label.Position = UDim2.fromOffset(0,math.min(size.Y-labelH,maxY+2))
+			label.Size = UDim2.fromOffset(size.X,labelH)
+			label.Visible = true
+		end
+		if P.tracer then
+			local from = Vector2.new(size.X/2, 0)
+			if P.tracerFrom == "Center" then
+				from = size/2
+			elseif P.tracerFrom == "Mouse" then
+				local mouse = UIS:GetMouseLocation() - viewport.AbsolutePosition
+				from = Vector2.new(math.clamp(mouse.X,0,size.X),math.clamp(mouse.Y,0,size.Y))
+			end
+			drawLine(tracerLines, 1, from, Vector2.new(middle,maxY), P.boxColor, 5)
+		end
+	end
+	-- Viewport tint approximates a chams preview without modifying real characters.
+	local function updateTint()
+		viewport.ImageColor3 = P.chams and WHITE:Lerp(P.chamsColor, 1-P.transparency) or WHITE
+	end
+	local callbacks = Vextar.Callbacks
+	callbacks.ESPEnabled = function(on)
+		P.enabled = on == true
+		updateVisibility()
+		if P.enabled then drawPreview() else clearOverlay() end
+	end
+	callbacks.ESPBoxes = function(on) P.boxes = on end
+	callbacks.ESPSkeleton = function(on) P.skeleton = on end
+	callbacks.ESPName = function(on) P.name = on end
+	callbacks.ESPHealth = function(on) P.health = on end
+	callbacks.ESPDistance = function(on) P.distance = on end
+	callbacks.ESPBoxStyle = function(v) P.style = v or "2D" end
+	callbacks.ESPBoxColor = function(v) P.boxColor = v end
+	callbacks.ESPSkeletonColor = function(v) P.skeletonColor = v end
+	callbacks.ESPTextColor = function(v) P.textColor = v end
+	callbacks.ESPTextSize = function(v) P.textSize = math.clamp(v,8,20) end
+	callbacks.ESPChamsEnabled = function(on) P.chams = on; updateTint() end
+	callbacks.ESPChamsColor = function(v) P.chamsColor = v; updateTint() end
+	callbacks.ESPChamsTransparency = function(v) P.transparency = math.clamp(v,0,1); updateTint() end
+	callbacks.ESPTracerEnabled = function(on) P.tracer = on end
+	callbacks.ESPTracerFrom = function(v) P.tracerFrom = v or "Top" end
+	local frameConnection = RunService.RenderStepped:Connect(drawPreview)
+	local visibilityConnection = window:GetPropertyChangedSignal("Visible"):Connect(updateVisibility)
+	gui.Destroying:Connect(function()
+		frameConnection:Disconnect()
+		visibilityConnection:Disconnect()
+	end)
 end
 
 window:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Vextar._syncEspPreview() end)
@@ -1245,7 +1446,7 @@ local function applyConfig(tbl)
 					reg.obj:Set(now, not changed)
 					applied += 1
 				elseif kind == "s" and reg.type == "listbox" then
-					if val and reg.obj:Get() ~= val then reg.obj:Set(val, true); applied += 1 end
+					if val and reg.obj:Get() ~= val then reg.obj:Set(val, false); applied += 1 end
 				elseif kind == "k" and reg.type == "keybind" then
 					applied += 1
 				end
@@ -1605,7 +1806,9 @@ do
 	espMain:Toggle("Team Check", false, function(on) Vextar.Callbacks.ESPTeamCheck(on) end)
 
 	local espStyle = Section(L, "Box Style")
-	espStyle:Listbox({ "2D", "Corner", "3D" }, 60, function(v) Vextar.Callbacks.ESPBoxStyle(v) end)
+	local boxStyle = espStyle:Listbox({ "2D", "Corner", "3D" }, 60, function(v) Vextar.Callbacks.ESPBoxStyle(v) end)
+	boxStyle:Set("2D", true)
+	Vextar.Registry["Box Style/Selection"] = { type = "listbox", obj = boxStyle, path = "Box Style/Selection" }
 
 	local chams = Section(R, "Chams")
 	chams:Toggle("Enabled", false, function(on) Vextar.Callbacks.ESPChamsEnabled(on) end)
@@ -1614,13 +1817,15 @@ do
 
 	local tracer = Section(R, "Tracers")
 	tracer:Toggle("Enabled", false, function(on) Vextar.Callbacks.ESPTracerEnabled(on) end)
-	tracer:Listbox({ "Top", "Center", "Mouse" }, 60, function(v) Vextar.Callbacks.ESPTracerFrom(v) end)
+	local tracerFrom = tracer:Listbox({ "Top", "Center", "Mouse" }, 60, function(v) Vextar.Callbacks.ESPTracerFrom(v) end)
+	tracerFrom:Set("Top", true)
+	Vextar.Registry["Tracers/Origin"] = { type = "listbox", obj = tracerFrom, path = "Tracers/Origin" }
 
 	local colors = Section(R, "Colors")
 	colors:Colorpicker("Box", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPBoxColor(c) end)
 	colors:Colorpicker("Skeleton", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPSkeletonColor(c) end)
 	colors:Colorpicker("Text", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPTextColor(c) end)
-	colors:Slider("Text Size", { Min = 8, Max = 20, Default = 8 }, function(v) end)
+	colors:Slider("Text Size", { Min = 8, Max = 20, Default = 8 }, function(v) Vextar.Callbacks.ESPTextSize(v) end)
 end
 
 --// ============================================================
