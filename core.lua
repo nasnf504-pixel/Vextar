@@ -1151,7 +1151,7 @@ task.spawn(function()
 end)
 LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
 
--- Shared Visual settings for avatar preview and authorized live spectator overlay.
+-- Shared Visual settings for avatar preview and live visible-player overlay.
 do
 	local P = {
 		enabled = false, boxes = false, skeleton = false, name = false,
@@ -1325,7 +1325,7 @@ do
 	local function updateTint()
 		viewport.ImageColor3 = P.chams and WHITE:Lerp(P.chamsColor, 1-P.transparency) or WHITE
 	end
-	-- Live renderer for Studio / a developer-authorized spectator session.
+	-- Live renderer for visible characters.
 	local liveGui = mk("ScreenGui", {
 		Name = "VextarLiveOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
 		DisplayOrder = gui.DisplayOrder - 1, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -1339,10 +1339,6 @@ do
 	local visibilityParams = RaycastParams.new()
 	visibilityParams.FilterType = Enum.RaycastFilterType.Exclude
 	visibilityParams.IgnoreWater = true
-
-	local function authorized()
-		return RunService:IsStudio() or LP:GetAttribute("VextarSpectator") == true
-	end
 
 	local function removeRecord(player)
 		local record = records[player]
@@ -1396,7 +1392,7 @@ do
 		local origin = camera.CFrame.Position
 		local candidates = {root, char:FindFirstChild("Head"), char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")}
 		for _, part in pairs(candidates) do
-			if part:IsA("BasePart") then
+			if part and part:IsA("BasePart") then
 				local pos = projectLive(camera, part.Position)
 				if pos and pos.X >= 0 and pos.X <= size.X and pos.Y >= 0 and pos.Y <= size.Y then
 					local hit = workspace:Raycast(origin, part.Position - origin, visibilityParams)
@@ -1521,7 +1517,7 @@ do
 	end
 
 	local function drawLive()
-		if not P.enabled or not authorized() then
+		if not P.enabled then
 			if liveGui.Enabled or next(records) then clearLive() end
 			return
 		end
@@ -1543,9 +1539,6 @@ do
 	end
 
 	local playerRemovingConnection = Players.PlayerRemoving:Connect(removeRecord)
-	local permissionConnection = LP:GetAttributeChangedSignal("VextarSpectator"):Connect(function()
-		if not authorized() then clearLive() end
-	end)
 	local liveConnection = RunService.RenderStepped:Connect(drawLive)
 
 	local callbacks = Vextar.Callbacks
@@ -1577,7 +1570,6 @@ do
 		visibilityConnection:Disconnect()
 		liveConnection:Disconnect()
 		playerRemovingConnection:Disconnect()
-		permissionConnection:Disconnect()
 		clearLive()
 		liveGui:Destroy()
 	end)
