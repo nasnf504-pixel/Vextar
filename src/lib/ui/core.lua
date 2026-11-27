@@ -1,1 +1,1884 @@
+--[[
+	Vextar UI v8 — ColorPicker + Theme + Theming + ESP Preview + Mouse binds (fixed config sync)
+]]
 
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local LP = Players.LocalPlayer
+
+local T = {
+	Accent = Color3.fromRGB(205, 70, 70),
+	AccentLight = Color3.fromRGB(232, 98, 98),
+	AccentDark = Color3.fromRGB(132, 36, 36),
+	AccentDim = Color3.fromRGB(96, 40, 40),
+	Outline = Color3.fromRGB(6, 6, 6),
+	Text = Color3.fromRGB(238, 238, 238),
+	Dim = Color3.fromRGB(128, 128, 128),
+}
+local C = {
+	WinTop = Color3.fromRGB(30, 30, 32), WinBot = Color3.fromRGB(12, 12, 13),
+	BodyTop = Color3.fromRGB(24, 24, 26), BodyBot = Color3.fromRGB(14, 14, 15),
+	SecTop = Color3.fromRGB(27, 27, 29), SecBot = Color3.fromRGB(17, 17, 18),
+	HeadTop = Color3.fromRGB(46, 46, 49), HeadBot = Color3.fromRGB(26, 26, 28),
+	BtnTop = Color3.fromRGB(52, 52, 56), BtnBot = Color3.fromRGB(30, 30, 33),
+	InTop = Color3.fromRGB(11, 11, 12), InBot = Color3.fromRGB(24, 24, 26),
+	OffTop = Color3.fromRGB(56, 56, 60), OffBot = Color3.fromRGB(30, 30, 33),
+}
+local FONT = Enum.Font.Code
+local SIZE = 12
+local LEFT, CENTER, RIGHT = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
+local AUTO_Y = Enum.AutomaticSize.Y
+local WHITE = Color3.new(1, 1, 1)
+
+local MOUSE_INPUTS = {
+	Enum.UserInputType.MouseButton1,
+	Enum.UserInputType.MouseButton2,
+	Enum.UserInputType.MouseButton3,
+}
+do
+	local ok4, mb4 = pcall(function() return Enum.UserInputType.MouseButton4 end)
+	if ok4 and mb4 then table.insert(MOUSE_INPUTS, mb4) end
+	local ok5, mb5 = pcall(function() return Enum.UserInputType.MouseButton5 end)
+	if ok5 and mb5 then table.insert(MOUSE_INPUTS, mb5) end
+end
+
+local THEME_DEFAULTS = { T = {}, C = {} }
+for k, v in pairs(T) do THEME_DEFAULTS.T[k] = v end
+for k, v in pairs(C) do THEME_DEFAULTS.C[k] = v end
+
+local Vextar = {
+	Registry = {},
+	ConfigMemory = {},
+	ThemeMemory = {},
+	Theme = { entries = {}, gradients = {} },
+	Callbacks = {
+		AimbotEnabled = function(on) end,
+		AimbotFOV = function(v) end,
+		AimbotHitbox = function(v) end,
+		AimbotSmoothing = function(v) end,
+		AimbotTeamCheck = function(on) end,
+		AimbotWallCheck = function(on) end,
+		TriggerbotEnabled = function(on) end,
+		TriggerbotDelay = function(v) end,
+
+		ESPEnabled = function(on) end,
+		ESPBoxes = function(on) end,
+		ESPBoxStyle = function(style) end,
+		ESPSkeleton = function(on) end,
+		ESPName = function(on) end,
+		ESPHealth = function(on) end,
+		ESPDistance = function(on) end,
+		ESPTeamCheck = function(on) end,
+		ESPChamsEnabled = function(on) end,
+		ESPChamsColor = function(color) end,
+		ESPChamsTransparency = function(v) end,
+		ESPTracerEnabled = function(on) end,
+		ESPTracerFrom = function(v) end,
+		ESPTextColor = function(color) end,
+		ESPBoxColor = function(color) end,
+		ESPSkeletonColor = function(color) end,
+		ESPFOV = function(v) end,
+
+		WalkSpeedEnabled = function(on) end,
+		WalkSpeedValue = function(v) end,
+		JumpPowerEnabled = function(on) end,
+		JumpPowerValue = function(v) end,
+		Fullbright = function(on) end,
+		NoClip = function(on) end,
+		AntiAFK = function(on) end,
+		ServerHop = function() end,
+		Rejoin = function() end,
+
+		Teleport = function(player) end,
+		PrintPriorities = function(priorities) end,
+
+		ConfigSave = function(name) end,
+		ConfigLoad = function(name) end,
+		ConfigDelete = function(name) end,
+		ConfigRefresh = function() end,
+		ThemeSave = function(name) end,
+		ThemeLoad = function(name) end,
+		ThemeDelete = function(name) end,
+		ThemeRefresh = function() end,
+		ThemeReset = function() end,
+	},
+}
+
+--// ============================================================
+--// Theme engine
+--// ============================================================
+local Theme = Vextar.Theme
+
+local function themeReg(role, obj, kind)
+	Theme.entries[role] = Theme.entries[role] or {}
+	table.insert(Theme.entries[role], { obj = obj, kind = kind })
+end
+
+local function currentColor(key)
+	if T[key] then return T[key] end
+	if C[key] then return C[key] end
+	return nil
+end
+
+function Theme.SetColor(key, color)
+	if T[key] then T[key] = color
+	elseif C[key] then C[key] = color
+	end
+	for _, e in ipairs(Theme.entries[key] or {}) do
+		if e.kind == "text" and e.obj.Parent then
+			e.obj.TextColor3 = color
+		elseif e.kind == "stroke" and e.obj.Parent then
+			e.obj.Color = color
+		elseif e.kind == "bg" and e.obj.Parent then
+			e.obj.BackgroundColor3 = color
+		end
+	end
+	for _, g in ipairs(Theme.gradients or {}) do
+		if g.key1 == key or g.key2 == key then
+			local c0 = currentColor(g.key1) or Color3.new()
+			local c1 = currentColor(g.key2) or Color3.new()
+			if g.obj.Parent then
+				pcall(function()
+					local oldT = g.obj.Transparency
+					g.obj.Color = ColorSequence.new(c0, c1)
+					g.obj.Transparency = oldT
+				end)
+			end
+		end
+	end
+end
+
+--// ============================================================
+--// Helpers
+--// ============================================================
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+
+local function Frame(props, parent)
+	props.BorderSizePixel = 0
+	if props.BackgroundColor3 == nil then props.BackgroundColor3 = C.BodyBot end
+	return mk("Frame", props, parent)
+end
+
+local function Grad(parent, c0, c1, rot, key1, key2)
+	local g = mk("UIGradient", { Color = ColorSequence.new(c0, c1), Rotation = rot or 90 }, parent)
+	if key1 and key2 then
+		table.insert(Theme.gradients, { obj = g, key1 = key1, key2 = key2 })
+	end
+	return g
+end
+
+local function GFrame(props, parent, c0, c1, rot, key1, key2)
+	props.BackgroundColor3 = WHITE
+	local f = Frame(props, parent)
+	Grad(f, c0, c1, rot, key1, key2)
+	return f
+end
+
+local function Text(props, parent, role)
+	props.BackgroundTransparency = 1
+	props.BorderSizePixel = 0
+	props.Font = props.Font or FONT
+	props.TextSize = props.TextSize or SIZE
+	props.TextColor3 = props.TextColor3 or T.Text
+	props.TextXAlignment = props.TextXAlignment or LEFT
+	local o = mk("TextLabel", props, parent)
+	if role then themeReg(role, o, "text") end
+	return o
+end
+
+local function Button(props, parent, role)
+	props.BorderSizePixel = 0
+	props.AutoButtonColor = false
+	props.BackgroundTransparency = 1
+	props.Text = props.Text or ""
+	props.Font = props.Font or FONT
+	props.TextSize = props.TextSize or SIZE
+	props.TextColor3 = props.TextColor3 or T.Text
+	local o = mk("TextButton", props, parent)
+	if role then themeReg(role, o, "text") end
+	return o
+end
+
+local function Stroke(parent, color, thickness, role)
+	local s = mk("UIStroke", {
+		Color = color or T.Outline, Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, parent)
+	if role then themeReg(role, s, "stroke") end
+	return s
+end
+
+local function Round(parent, r)
+	return mk("UICorner", { CornerRadius = UDim.new(0, r or 3) }, parent)
+end
+
+local function Pad(parent, l, t, r, b)
+	return mk("UIPadding", {
+		PaddingLeft = UDim.new(0, l), PaddingTop = UDim.new(0, t),
+		PaddingRight = UDim.new(0, r), PaddingBottom = UDim.new(0, b),
+	}, parent)
+end
+
+local function List(parent, padding)
+	return mk("UIListLayout", { Padding = UDim.new(0, padding or 0), SortOrder = Enum.SortOrder.LayoutOrder }, parent)
+end
+
+local function isPress(i)
+	return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+end
+local function isMove(i)
+	return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isInputMatch(bind, input)
+	if not bind.key then return false end
+	if typeof(bind.key) == "EnumItem" then
+		if bind.key.EnumType == Enum.KeyCode then
+			return input.KeyCode == bind.key
+		elseif bind.key.EnumType == Enum.UserInputType then
+			return input.UserInputType == bind.key
+		end
+	end
+	return false
+end
+
+local function serializeInput(key)
+	if not key then return nil end
+	if typeof(key) == "EnumItem" then
+		if key.EnumType == Enum.KeyCode then return "key:" .. key.Name end
+		if key.EnumType == Enum.UserInputType then return "mouse:" .. key.Name end
+	end
+	return nil
+end
+
+local function deserializeInput(str)
+	if not str then return nil end
+	local kind, name = str:match("^(%w+):(.+)$")
+	if not kind then return nil end
+	if kind == "key" then
+		local ok, k = pcall(function() return Enum.KeyCode[name] end)
+		if ok then return k end
+	elseif kind == "mouse" then
+		local ok, m = pcall(function() return Enum.UserInputType[name] end)
+		if ok then return m end
+	end
+	return nil
+end
+
+local function MakeButton(parent, props, text, cb)
+	local f = GFrame(props, parent, C.BtnTop, C.BtnBot, 90, "BtnTop", "BtnBot")
+	local st = Stroke(f, T.Outline, 1, "Outline")
+	Round(f, 3)
+	local b = Button({ Size = UDim2.fromScale(1, 1), Text = text }, f, "Text")
+	b.MouseEnter:Connect(function() st.Color = T.Accent end)
+	b.MouseLeave:Connect(function() st.Color = T.Outline end)
+	b.MouseButton1Click:Connect(function() if cb then cb() end end)
+	return f, b
+end
+
+local function Input(parent, props, placeholder, default)
+	local base = GFrame(props, parent, C.InTop, C.InBot, 90, "InTop", "InBot")
+	Stroke(base, T.Outline, 1, "Outline")
+	Round(base, 3)
+	local tb = mk("TextBox", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Font = FONT, TextSize = SIZE, TextColor3 = T.Text,
+		PlaceholderText = placeholder or "", PlaceholderColor3 = T.Dim,
+		Text = default or "", ClearTextOnFocus = false, TextXAlignment = LEFT,
+	}, base)
+	themeReg("Text", tb, "text")
+	Pad(tb, 6, 0, 6, 0)
+	return tb, base
+end
+
+local function makeDraggable(handle, target, onDrag)
+	local dragging, startMouse, startPos = false, nil, nil
+	handle.InputBegan:Connect(function(i)
+		if isPress(i) then
+			dragging = true
+			startMouse = i.Position
+			startPos = target.Position
+		end
+	end)
+	UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and isMove(i) then
+			local d = i.Position - startMouse
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			if onDrag then onDrag() end
+		end
+	end)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "VextarUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 100
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+if not pcall(function() gui.Parent = game:GetService("CoreGui") end) or not gui.Parent then
+	gui.Parent = LP:WaitForChild("PlayerGui")
+end
+Vextar.Gui = gui
+
+--// ============================================================
+--// Binds — определяем ДО Elements, чтобы E:Keybind мог использовать
+--// ============================================================
+Vextar.Binds = Vextar.Binds or {}
+local Binds = Vextar.Binds
+local BIND_MODES = { "Hold", "Toggle", "None" }
+Vextar.Listening = Vextar.Listening or false
+
+local kbFrame, kbList -- ссылки, заполняются позже
+local renderBindRef -- forward
+
+local function bindHex() return T.Accent:ToHex() end
+
+local function ensureBind(name)
+	local bind = Binds[name]
+	if not bind then
+		bind = { name = name, key = nil, mode = "Hold", active = false, row = nil }
+		Binds[name] = bind
+	end
+	return bind
+end
+
+local function renderBind(bind)
+	renderBindRef(bind)
+end
+
+--// ============================================================
+--// Elements
+--// ============================================================
+local Elements
+function Elements(container, path)
+	path = path or ""
+	local E = {}
+	local order = 0
+	local function nxt() order += 1; return order end
+	local function reg(name, type_, obj)
+		Vextar.Registry[path .. name] = { type = type_, obj = obj, path = path .. name }
+	end
+
+	function E:Toggle(name, default, cb, opts)
+		opts = opts or {}
+		local row = Frame({ Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		local box = GFrame({ Position = UDim2.fromOffset(0, 2), Size = UDim2.fromOffset(12, 12) }, row, C.OffTop, C.OffBot, 90, "OffTop", "OffBot")
+		local boxGrad = box:FindFirstChildOfClass("UIGradient")
+		local boxStroke = Stroke(box, T.Outline, 1, "Outline")
+		Round(box, 2)
+		local lbl = Text({
+			Position = UDim2.fromOffset(19, 0), Size = UDim2.new(1, -19, 1, 0), Text = name,
+			TextColor3 = opts.Disabled and T.Dim or T.Text,
+		}, row, opts.Disabled and "Dim" or "Text")
+		local hit = Button({ Size = UDim2.fromScale(1, 1) }, row)
+		local obj = {}
+		local state = default and true or false
+		local function render()
+			for i = #Theme.gradients, 1, -1 do
+				if Theme.gradients[i].obj == boxGrad then table.remove(Theme.gradients, i) end
+			end
+			if state then
+				boxGrad.Color = ColorSequence.new(T.AccentLight, T.AccentDark)
+				table.insert(Theme.gradients, { obj = boxGrad, key1 = "AccentLight", key2 = "AccentDark" })
+				boxStroke.Color = T.AccentDark
+			else
+				boxGrad.Color = ColorSequence.new(C.OffTop, C.OffBot)
+				table.insert(Theme.gradients, { obj = boxGrad, key1 = "OffTop", key2 = "OffBot" })
+				boxStroke.Color = T.Outline
+			end
+		end
+		render()
+		function obj:Get() return state end
+		function obj:Set(v, silent) state = v and true or false; render(); if not silent and cb then cb(state) end end
+		hit.MouseButton1Click:Connect(function()
+			state = not state; render(); if cb then cb(state) end
+		end)
+		reg(name, "toggle", obj)
+		return obj
+	end
+
+	function E:Slider(name, o, cb)
+		o = o or {}
+		local min, max, dec = o.Min or 0, o.Max or 100, o.Decimals or 0
+		local step = o.Step or 10 ^ -dec
+		local value = o.Default or min
+		local inline = o.Inline
+		local holder = Frame({ Size = UDim2.new(1, 0, 0, inline and 14 or 30), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		local valLbl
+		if not inline then
+			Text({ Size = UDim2.new(1, -90, 0, 14), Text = name }, holder, "Text")
+			valLbl = Text({ Position = UDim2.new(1, -90, 0, 0), Size = UDim2.fromOffset(64, 14), TextXAlignment = RIGHT, TextColor3 = T.Dim }, holder, "Dim")
+		end
+		local bar = GFrame({
+			Position = UDim2.fromOffset(0, inline and 0 or 16),
+			Size = UDim2.new(1, 0, 0, inline and 14 or 10),
+		}, holder, C.InTop, C.InBot, 90, "InTop", "InBot")
+		Stroke(bar, T.Outline, 1, "Outline")
+		Round(bar, 2)
+		local fill = GFrame({ Size = UDim2.fromScale(0, 1) }, bar, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+		Round(fill, 2)
+		local inLbl
+		if inline then inLbl = Text({ Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER, ZIndex = 2 }, bar, "Text") end
+
+		local function fmt(v)
+			if o.Format then return o.Format(v) end
+			return string.format("%." .. dec .. "f", v) .. (o.Suffix or "")
+		end
+		local function set(v, fire)
+			v = math.clamp(v, min, max)
+			v = math.floor(v / step + 0.5) * step
+			value = v
+			fill.Size = UDim2.fromScale((value - min) / (max - min), 1)
+			if inline then inLbl.Text = name .. ": " .. fmt(value)
+			else valLbl.Text = fmt(value) end
+			if fire and cb then cb(value) end
+		end
+		set(value, false)
+
+		if not inline then
+			for idx, sym in ipairs({ "-", "+" }) do
+				local b = Button({
+					Position = UDim2.new(1, -24 + (idx - 1) * 12, 0, 0), Size = UDim2.fromOffset(12, 14),
+					Text = sym, TextColor3 = T.Dim,
+				}, holder, "Dim")
+				b.MouseEnter:Connect(function() b.TextColor3 = T.Accent end)
+				b.MouseLeave:Connect(function() b.TextColor3 = T.Dim end)
+				b.MouseButton1Click:Connect(function() set(value + (idx == 1 and -step or step), true) end)
+			end
+		end
+
+		local dragging = false
+		local function fromX(x)
+			local a, w = bar.AbsolutePosition.X, bar.AbsoluteSize.X
+			set(min + (max - min) * math.clamp((x - a) / w, 0, 1), true)
+		end
+		bar.InputBegan:Connect(function(i) if isPress(i) then dragging = true; fromX(i.Position.X) end end)
+		UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
+		UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then fromX(i.Position.X) end end)
+
+		local obj = {}
+		function obj:Get() return value end
+		function obj:Set(v, silent) set(v, not silent) end
+		reg(name, "slider", obj)
+		return obj
+	end
+
+	function E:Label(text)
+		return Text({
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, Text = text, TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = nxt(),
+		}, container, "Text")
+	end
+
+	function E:TextBox(name, placeholder, default, cb)
+		local holder = Frame({ Size = UDim2.new(1, 0, 0, name and 38 or 22), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		if name then Text({ Size = UDim2.new(1, 0, 0, 14), Text = name }, holder, "Text") end
+		local tb = Input(holder, { Position = UDim2.fromOffset(0, name and 16 or 0), Size = UDim2.new(1, 0, 0, 20) }, placeholder, default)
+		tb.FocusLost:Connect(function() if cb then cb(tb.Text) end end)
+		return tb
+	end
+
+	function E:Search(placeholder, cb)
+		local tb = E:TextBox(nil, placeholder or "Search", "", nil)
+		tb:GetPropertyChangedSignal("Text"):Connect(function() if cb then cb(tb.Text) end end)
+		return tb
+	end
+
+	function E:Listbox(options, height, cb)
+		local box = GFrame({ Size = UDim2.new(1, 0, 0, height), LayoutOrder = nxt() }, container, C.InTop, C.InBot, 90, "InTop", "InBot")
+		Stroke(box, T.Outline, 1, "Outline")
+		Round(box, 3)
+		local sc = mk("ScrollingFrame", {
+			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+			ScrollBarThickness = 3, ScrollBarImageColor3 = T.Accent,
+			CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y,
+		}, box)
+		List(sc)
+		Pad(sc, 2, 2, 2, 2)
+		local obj, selected, btns = {}, nil, {}
+		local function colors()
+			for o, b in pairs(btns) do b.TextColor3 = (o == selected) and T.Accent or T.Dim end
+		end
+		function obj:SetOptions(list)
+			for _, b in pairs(btns) do b:Destroy() end
+			btns = {}
+			for i, o in ipairs(list) do
+				local b = Button({ Size = UDim2.new(1, 0, 0, 17), Text = "  " .. o, TextXAlignment = LEFT, LayoutOrder = i }, sc, "Dim")
+				btns[o] = b
+				b.MouseButton1Click:Connect(function()
+					selected = o; colors(); if cb then cb(o) end
+				end)
+			end
+			if selected and not btns[selected] then selected = nil end
+			colors()
+		end
+		function obj:Get() return selected end
+		function obj:Set(v, silent) selected = v; colors(); if not silent and cb then cb(v) end end
+		obj:SetOptions(options)
+		return obj
+	end
+
+	function E:Button(text, cb)
+		return MakeButton(container, { Size = UDim2.new(1, 0, 0, 22), LayoutOrder = nxt() }, text, cb)
+	end
+
+	function E:ButtonRow(defs)
+		local row = Frame({ Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		local n = #defs
+		for i, d in ipairs(defs) do
+			MakeButton(row, {
+				Position = UDim2.new((i - 1) / n, i == 1 and 0 or 4, 0, 0),
+				Size = UDim2.new(1 / n, -4, 1, 0),
+			}, d[1], d[2])
+		end
+	end
+
+	function E:Keybind(name, default, cb)
+		Vextar._onKeybindCreated(name, default)
+		local row = Frame({ Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		Text({ Size = UDim2.new(1, -60, 1, 0), Text = name }, row, "Text")
+		local b = Button({ Position = UDim2.new(1, -60, 0, 0), Size = UDim2.fromOffset(60, 16), TextXAlignment = RIGHT, TextColor3 = T.Accent }, row, "Accent")
+		local key = default
+		local function renderKey() b.Text = "[" .. (key and key.Name or "None") .. "]" end
+		renderKey()
+
+		local obj = {}
+		function obj:Get() return key end
+		function obj:Set(k, silent)
+			key = k
+			renderKey()
+			local bind = Binds[name]
+			if bind then
+				bind.key = k
+				bind.active = false
+				renderBind(bind)
+			end
+			if not silent and cb then cb(k) end
+		end
+		b.MouseButton1Click:Connect(function()
+			Vextar.Listening = true
+			b.Text = "[...]"
+			local pressedNow = false
+			local c
+			c = UIS.InputBegan:Connect(function(i)
+				if not pressedNow and i.UserInputType == Enum.UserInputType.MouseButton1 then
+					pressedNow = true
+					return
+				end
+				local picked = nil
+				local isKeyboard = (i.UserInputType == Enum.UserInputType.Keyboard)
+				if isKeyboard then
+					picked = i.KeyCode ~= Enum.KeyCode.Escape and i.KeyCode or nil
+				else
+					for _, mt in ipairs(MOUSE_INPUTS) do
+						if i.UserInputType == mt then picked = mt; break end
+					end
+				end
+				if isKeyboard or picked ~= nil then
+					c:Disconnect()
+					task.defer(function() Vextar.Listening = false end)
+					obj:Set(picked, true)
+					Vextar._onKeybindChanged(name, picked)
+					if cb then cb(picked) end
+				end
+			end)
+		end)
+		reg(name, "keybind", obj)
+		return obj
+	end
+
+	function E:ColorRow(name, default, cb)
+		local row = Frame({ Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		Text({ Size = UDim2.new(1, -40, 1, 0), Text = name }, row, "Text")
+		local color = default or Color3.fromRGB(255, 255, 255)
+		local sw = GFrame({ Position = UDim2.new(1, -36, 0, 2), Size = UDim2.fromOffset(36, 12) }, row,
+			color:Lerp(WHITE, 0.12), color:Lerp(Color3.new(0, 0, 0), 0.25))
+		Stroke(sw, T.Outline, 1, "Outline")
+		Round(sw, 2)
+		local btn = Button({ Size = UDim2.fromScale(1, 1) }, sw)
+		btn.MouseButton1Click:Connect(function()
+			if Vextar.ColorPicker then
+				Vextar.ColorPicker.open(name, color, function(c)
+					color = c
+					sw:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(c:Lerp(WHITE, 0.12), c:Lerp(Color3.new(0,0,0), 0.25))
+					if cb then cb(c) end
+				end)
+			end
+		end)
+		local obj = {}
+		function obj:Get() return color end
+		function obj:Set(c, silent) color = c; sw:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(c:Lerp(WHITE, 0.12), c:Lerp(Color3.new(0,0,0), 0.25)); if not silent and cb then cb(c) end end
+		return obj
+	end
+
+	function E:Colorpicker(name, default, cb)
+		local color = default or Color3.fromRGB(255, 255, 255)
+		local row = Frame({ Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		Text({ Size = UDim2.new(1, -40, 1, 0), Text = name }, row, "Text")
+		local sw = GFrame({ Position = UDim2.new(1, -36, 0, 2), Size = UDim2.fromOffset(36, 12) }, row,
+			color:Lerp(WHITE, 0.12), color:Lerp(Color3.new(0, 0, 0), 0.25))
+		Stroke(sw, T.Outline, 1, "Outline")
+		Round(sw, 2)
+		local btn = Button({ Size = UDim2.fromScale(1, 1) }, sw)
+		btn.MouseButton1Click:Connect(function()
+			if Vextar.ColorPicker then
+				Vextar.ColorPicker.open(name, color, function(c)
+					color = c
+					sw:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(c:Lerp(WHITE, 0.12), c:Lerp(Color3.new(0,0,0), 0.25))
+					if cb then cb(c) end
+				end)
+			end
+		end)
+		local obj = {}
+		function obj:Get() return color end
+		function obj:Set(c, silent) color = c; sw:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(c:Lerp(WHITE, 0.12), c:Lerp(Color3.new(0,0,0), 0.25)); if not silent and cb then cb(c) end end
+		reg(name, "color", obj)
+		return obj
+	end
+
+	function E:SubTabs(names)
+		local head = Frame({ Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		local body = Frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
+		local tabs, btns, pages, lines = {}, {}, {}, {}
+		local function show(n)
+			for k, p in pairs(pages) do
+				p.Visible = (k == n)
+				btns[k].TextColor3 = (k == n) and T.Text or T.Dim
+				lines[k].Visible = (k == n)
+			end
+		end
+		for i, n in ipairs(names) do
+			local b = Button({
+				Position = UDim2.new((i - 1) / #names, 0, 0, 0), Size = UDim2.new(1 / #names, 0, 1, 0),
+				Text = n, TextColor3 = T.Dim,
+			}, head, "Dim")
+			lines[n] = GFrame({
+				AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0),
+				Size = UDim2.new(0.6, 0, 0, 2),
+			}, b, T.AccentLight, T.AccentDark, 0, "AccentLight", "AccentDark")
+			local page = Frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, BackgroundTransparency = 1 }, body)
+			List(page, 4)
+			btns[n], pages[n] = b, page
+			tabs[n] = Elements(page, path .. n .. "/")
+			b.MouseButton1Click:Connect(function() show(n) end)
+		end
+		show(names[1])
+		return tabs
+	end
+
+	return E
+end
+
+--// ============================================================
+--// Section
+--// ============================================================
+local function Section(col, title)
+	local sec = GFrame({
+		Size = UDim2.new(1, -6, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = #col:GetChildren(),
+	}, col, C.SecTop, C.SecBot, 90, "SecTop", "SecBot")
+	Stroke(sec, T.AccentDim, 1, "AccentDim")
+	Round(sec, 3)
+	if title then
+		local h = GFrame({ Size = UDim2.new(1, 0, 0, 20) }, sec, C.HeadTop, C.HeadBot, 90, "HeadTop", "HeadBot")
+		Round(h, 3)
+		GFrame({ Position = UDim2.fromOffset(0, 3), Size = UDim2.new(0, 2, 1, -6) }, h, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+		Text({ Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -10, 1, 0), Text = title }, h, "Text")
+	end
+	local content = Frame({
+		Position = UDim2.fromOffset(0, title and 22 or 0), Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = AUTO_Y, BackgroundTransparency = 1,
+	}, sec)
+	List(content, 5)
+	Pad(content, 8, 4, 8, 8)
+	return Elements(content, (title or "") .. "/")
+end
+
+--// ============================================================
+--// Window
+--// ============================================================
+local window = GFrame({
+	Name = "Window", Position = UDim2.new(0.5, -300, 0.5, -240), Size = UDim2.fromOffset(600, 480),
+}, gui, C.WinTop, C.WinBot, 90, "WinTop", "WinBot")
+Round(window, 4)
+local winStroke = Stroke(window, Color3.new(1, 1, 1))
+Grad(winStroke, Color3.fromRGB(70, 70, 74), Color3.fromRGB(22, 22, 24))
+
+local topLine = Frame({ Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = WHITE }, window)
+mk("UIGradient", {
+	Color = ColorSequence.new(T.AccentLight, T.AccentDark),
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1),
+	}),
+}, topLine)
+
+local titleBar = Frame({ Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1 }, window)
+local titleLbl = Text({ Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -10, 1, -2), Text = "Vextar" }, titleBar, "Text")
+makeDraggable(titleBar, window, function() Vextar._syncEspPreview() end)
+
+local body = GFrame({ Position = UDim2.fromOffset(6, 24), Size = UDim2.new(1, -12, 1, -30) }, window, C.BodyTop, C.BodyBot, 90, "BodyTop", "BodyBot")
+Round(body, 3)
+local bodyStroke = Stroke(body, Color3.new(1, 1, 1))
+Grad(bodyStroke, T.AccentLight, T.AccentDark)
+
+local tabBar = GFrame({ Size = UDim2.new(1, 0, 0, 24) }, body, C.HeadTop, C.HeadBot, 90, "HeadTop", "HeadBot")
+Round(tabBar, 3)
+mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
+local pages = Frame({ Position = UDim2.fromOffset(6, 32), Size = UDim2.new(1, -12, 1, -38), BackgroundTransparency = 1 }, body)
+
+local Tabs = {}
+local function showTab(t)
+	for _, x in ipairs(Tabs) do
+		x.Page.Visible = (x == t)
+		x.Button.TextColor3 = (x == t) and T.Text or T.Dim
+		x.Underline.Visible = (x == t)
+	end
+end
+
+local function addTab(name)
+	local tab = {}
+	tab.Button = Button({ Size = UDim2.fromOffset(#name * 7 + 20, 24), Text = name, TextColor3 = T.Dim, LayoutOrder = #Tabs + 1 }, tabBar, "Dim")
+	tab.Underline = GFrame({
+		AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0),
+		Size = UDim2.new(1, -8, 0, 2), Visible = false,
+	}, tab.Button, T.AccentLight, T.AccentDark, 0, "AccentLight", "AccentDark")
+	tab.Page = Frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false }, pages)
+	function tab:Columns()
+		local function col(pos, size)
+			local c = mk("ScrollingFrame", {
+				Position = pos, Size = size, BackgroundTransparency = 1, BorderSizePixel = 0,
+				ScrollBarThickness = 3, ScrollBarImageColor3 = T.Accent,
+				CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y,
+			}, tab.Page)
+			List(c, 6)
+			return c
+		end
+		return col(UDim2.new(0, 0, 0, 0), UDim2.new(0.5, -3, 1, 0)), col(UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -3, 1, 0))
+	end
+	tab.Button.MouseButton1Click:Connect(function() showTab(tab) end)
+	table.insert(Tabs, tab)
+	return tab
+end
+
+--// ============================================================
+--// Keybind list
+--// ============================================================
+kbFrame = GFrame({
+	Name = "KeybindList", Position = UDim2.fromOffset(20, 260), Size = UDim2.fromOffset(0, 0),
+	AutomaticSize = Enum.AutomaticSize.XY, Visible = true,
+}, gui, C.WinTop, C.WinBot, 90, "WinTop", "WinBot")
+Round(kbFrame, 4)
+local kbStroke = Stroke(kbFrame, Color3.new(1, 1, 1))
+Grad(kbStroke, T.AccentLight, T.AccentDark)
+local kbLine = Frame({ Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = WHITE }, kbFrame)
+mk("UIGradient", {
+	Color = ColorSequence.new(T.AccentLight, T.AccentDark),
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1),
+	}),
+}, kbLine)
+local kbTitle = Text({
+	Position = UDim2.fromOffset(10, 2), Size = UDim2.fromOffset(0, 22),
+	AutomaticSize = Enum.AutomaticSize.X, RichText = true, TextXAlignment = LEFT,
+}, kbFrame, "Text")
+kbList = Frame({
+	Position = UDim2.fromOffset(0, 26), Size = UDim2.fromOffset(0, 0),
+	AutomaticSize = Enum.AutomaticSize.XY, BackgroundTransparency = 1,
+}, kbFrame)
+List(kbList, 4)
+Pad(kbList, 10, 0, 10, 10)
+makeDraggable(kbFrame, kbFrame)
+
+--// Теперь renderBind может безопасно работать с kbList
+renderBindRef = function(bind)
+	if not bind.row or not bind.row.Parent then
+		bind.row = Text({
+			Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X,
+			RichText = true, TextXAlignment = LEFT,
+			LayoutOrder = #kbList:GetChildren() + 1,
+		}, kbList, "Dim")
+		if not bind.row:FindFirstChild("Hit") then
+			local hit = Button({ Size = UDim2.fromScale(1, 1), Text = "" }, bind.row)
+			hit.Name = "Hit"
+			hit.MouseButton1Click:Connect(function()
+				local i = table.find(BIND_MODES, bind.mode) or 1
+				local nxt = BIND_MODES[(i % #BIND_MODES) + 1]
+				bind.mode = nxt
+				bind.active = false
+				renderBind(bind)
+			end)
+		end
+	end
+	if not bind.key or bind.mode == "None" then
+		bind.row.Visible = false
+		return
+	end
+	bind.row.Visible = true
+	local modeTxt = bind.active and (bind.mode .. " •") or bind.mode
+	local keyName = bind.key.Name or "None"
+	bind.row.Text = string.format(
+		'[<font color="#%s">%s</font>] %s - <font color="#%s">%s</font>',
+		bindHex(), keyName, bind.name, bindHex(), modeTxt
+	)
+	bind.row.TextTransparency = bind.active and 0 or 0.15
+end
+
+function Vextar._onKeybindCreated(name, default)
+	local bind = ensureBind(name)
+	bind.key = default
+	bind.mode = bind.mode or "Hold"
+	bind.active = false
+	renderBind(bind)
+end
+
+function Vextar._onKeybindChanged(name, key)
+	local bind = Binds[name]
+	if not bind then return end
+	bind.key = key
+	bind.active = false
+	renderBind(bind)
+end
+
+local function fireBind(bind, down)
+	if bind.mode == "None" or not bind.key then return end
+	if bind.mode == "Hold" then
+		if bind.active == down then return end
+		bind.active = down
+	elseif bind.mode == "Toggle" then
+		if not down then return end
+		bind.active = not bind.active
+	end
+	renderBind(bind)
+	if bind.cb then pcall(bind.cb, bind.active, bind.key) end
+end
+
+UIS.InputBegan:Connect(function(i, gp)
+	if gp or Vextar.Listening then return end
+	for _, bind in pairs(Binds) do
+		if isInputMatch(bind, i) then fireBind(bind, true) end
+	end
+end)
+UIS.InputEnded:Connect(function(i)
+	for _, bind in pairs(Binds) do
+		if isInputMatch(bind, i) and bind.mode == "Hold" then fireBind(bind, false) end
+	end
+end)
+
+function Vextar.SetBind(name, key, cb, mode)
+	local bind = ensureBind(name)
+	bind.cb = cb
+	bind.mode = mode or "Hold"
+	bind.active = false
+	local reg
+	for rpath, r in pairs(Vextar.Registry) do
+		if r.type == "keybind" and rpath:match("([^/]+)$") == name then
+			reg = r; break
+		end
+	end
+	if reg and reg.obj and reg.obj.Set then
+		reg.obj:Set(key, true)
+	else
+		bind.key = key
+		renderBind(bind)
+	end
+	return bind
+end
+
+function Vextar.RemoveBind(name)
+	local bind = Binds[name]
+	if not bind then return end
+	if bind.row then bind.row:Destroy() end
+	Binds[name] = nil
+end
+
+--// ============================================================
+--// ESP Preview
+--// ============================================================
+local ESP_PREVIEW_GAP = 8
+local ESP_PREVIEW_W = 200
+local ESP_PREVIEW_H = 480
+
+local espPreview = GFrame({
+	Name = "ESPPreview",
+	Position = UDim2.new(0, 0, 0, 0),
+	Size = UDim2.fromOffset(ESP_PREVIEW_W, ESP_PREVIEW_H),
+	Visible = false,
+}, gui, C.WinTop, C.WinBot, 90, "WinTop", "WinBot")
+Round(espPreview, 4)
+local espStroke = Stroke(espPreview, Color3.new(1, 1, 1))
+Grad(espStroke, T.AccentLight, T.AccentDark)
+
+local espTopLine = Frame({ Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = WHITE }, espPreview)
+mk("UIGradient", {
+	Color = ColorSequence.new(T.AccentLight, T.AccentDark),
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1),
+	}),
+}, espTopLine)
+
+local espHead = GFrame({ Position = UDim2.fromOffset(0, 2), Size = UDim2.new(1, 0, 0, 20) }, espPreview, C.HeadTop, C.HeadBot, 90, "HeadTop", "HeadBot")
+Round(espHead, 3)
+GFrame({ Position = UDim2.fromOffset(0, 3), Size = UDim2.new(0, 2, 1, -6) }, espHead, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+Text({ Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -10, 1, 0), Text = "ESP Preview" }, espHead, "Text")
+
+local espBody = Frame({
+	Position = UDim2.fromOffset(6, 28),
+	Size = UDim2.new(1, -12, 1, -34),
+	BackgroundColor3 = C.BodyBot,
+}, espPreview)
+Stroke(espBody, T.Outline, 1, "Outline")
+Round(espBody, 3)
+
+local viewport = mk("ViewportFrame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Ambient = Color3.fromRGB(180, 180, 190),
+	LightColor = Color3.fromRGB(255, 255, 255),
+	LightDirection = Vector3.new(-0.5, -0.8, 1),
+	Active = true,
+}, espBody)
+Round(viewport, 3)
+
+local vpCam = mk("Camera", { FieldOfView = 35 }, viewport)
+viewport.CurrentCamera = vpCam
+
+local worldModel = mk("WorldModel", {}, viewport)
+
+local espSlots = {}
+do
+	local overlay = Frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, espBody)
+	overlay.ZIndex = 5
+	overlay.Active = false
+	espSlots.Box = mk("Frame", {
+		Position = UDim2.fromOffset(20, 20), Size = UDim2.fromOffset(160, 240),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 5, Active = false,
+	}, overlay)
+	Stroke(espSlots.Box, T.Accent, 1)
+	Round(espSlots.Box, 0)
+
+	espSlots.Name = Text({
+		Position = UDim2.new(0, 0, 0, 4), Size = UDim2.new(1, 0, 0, 14),
+		TextXAlignment = CENTER, Text = "", Visible = false, ZIndex = 6,
+	}, overlay, "Text")
+
+	espSlots.HealthBg = mk("Frame", {
+		Position = UDim2.fromOffset(6, 30), Size = UDim2.fromOffset(4, 220),
+		BackgroundColor3 = Color3.fromRGB(40, 40, 40), Visible = false, ZIndex = 5, Active = false,
+	}, overlay)
+	espSlots.HealthFill = mk("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(80, 220, 80),
+		Visible = false, ZIndex = 6, Active = false,
+	}, espSlots.HealthBg)
+
+	espSlots.Distance = Text({
+		Position = UDim2.new(0, 0, 1, -18), Size = UDim2.new(1, 0, 0, 14),
+		TextXAlignment = CENTER, Text = "", Visible = false, ZIndex = 6,
+	}, overlay, "Text")
+
+	espSlots.Skeleton = Frame({
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Visible = false, ZIndex = 5, Active = false,
+	}, overlay)
+end
+
+function Vextar._syncEspPreview()
+	local wp = window.Position
+	local ws = window.AbsoluteSize
+	espPreview.Position = UDim2.new(wp.X.Scale, wp.X.Offset + ws.X + ESP_PREVIEW_GAP, wp.Y.Scale, wp.Y.Offset)
+	espPreview.Size = UDim2.fromOffset(ESP_PREVIEW_W, ws.Y)
+end
+Vextar._syncEspPreview()
+
+local espModel = nil
+
+local function getEspSourceModel()
+	local char = LP.Character
+	if char then
+		char.Archivable = true
+		local ok, c = pcall(function() return char:Clone() end)
+		if ok and c then return c end
+	end
+	local ok, m = pcall(function()
+		return Players:CreateHumanoidModelFromUserId(LP.UserId)
+	end)
+	if ok then return m end
+	return nil
+end
+
+local function playEspIdle(model)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = hum
+	end
+	local anim = Instance.new("Animation")
+	if hum.RigType == Enum.HumanoidRigType.R15 then
+		anim.AnimationId = "rbxassetid://507766666"
+	else
+		anim.AnimationId = "rbxassetid://180435571"
+	end
+	local ok, track = pcall(function()
+		return animator:LoadAnimation(anim)
+	end)
+	if ok and track then
+		track.Looped = true
+		track:Play()
+	end
+end
+
+local function refreshEspModel()
+	if espModel then
+		espModel:Destroy()
+		espModel = nil
+	end
+	local model = getEspSourceModel()
+	if not model then
+		warn("[Vextar] esp: model unavailable")
+		return
+	end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BaseScript") or d:IsA("ForceField") or d:IsA("Sound") then
+			d:Destroy()
+		end
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	end
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if root then
+		root.Anchored = true
+	end
+	model.Parent = worldModel
+	model:PivotTo(CFrame.new(0, 0, 0))
+
+	local boxCF, boxSize = model:GetBoundingBox()
+	local center = boxCF.Position
+	local dist = (boxSize.Y / 2) / math.tan(math.rad(vpCam.FieldOfView / 2)) * 1.75 + boxSize.Z
+	vpCam.CFrame = CFrame.lookAt(center + Vector3.new(0, 0, -dist), center)
+
+	espModel = model
+	playEspIdle(model)
+end
+
+task.spawn(function()
+	if not LP.Character then LP.CharacterAdded:Wait() end
+	refreshEspModel()
+end)
+LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
+
+local _origEspEnabled = Vextar.Callbacks.ESPEnabled
+Vextar.Callbacks.ESPEnabled = function(on)
+	espPreview.Visible = on and true or false
+	if _origEspEnabled then _origEspEnabled(on) end
+end
+
+window:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Vextar._syncEspPreview() end)
+window:GetPropertyChangedSignal("Position"):Connect(function() Vextar._syncEspPreview() end)
+
+--// ============================================================
+--// Config
+--// ============================================================
+local CONFIG_DIR = "Vextar/configs"
+local HAS_FS = (typeof(writefile) == "function") and (typeof(readfile) == "function")
+	and (typeof(isfile) == "function") and (typeof(listfiles) == "function")
+	and (typeof(isfolder) == "function") and (typeof(makefolder) == "function")
+
+if HAS_FS then
+	pcall(function()
+		if not isfolder("Vextar") then makefolder("Vextar") end
+		if not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
+	end)
+end
+
+local function serializeValue(v)
+	if type(v) == "boolean" then return v and "true" or "false" end
+	if type(v) == "number" then return tostring(v) end
+	if type(v) == "string" then return string.format("%q", v) end
+	return "nil"
+end
+
+local function serializeEntry(path, kind, obj)
+	if kind == "toggle" then
+		return string.format("[%q] = {t=\"b\", v=%s},", path, serializeValue(obj:Get()))
+	elseif kind == "slider" then
+		return string.format("[%q] = {t=\"n\", v=%s},", path, serializeValue(obj:Get()))
+	elseif kind == "color" then
+		local c = obj:Get()
+		return string.format("[%q] = {t=\"c\", v={r=%f,g=%f,b=%f}},", path, c.r, c.g, c.b)
+	elseif kind == "listbox" then
+		local v = obj:Get()
+		return string.format("[%q] = {t=\"s\", v=%s},", path, v and serializeValue(v) or "nil")
+	elseif kind == "keybind" then
+		local k = obj:Get()
+		local b = Binds[path:match("([^/]+)$")]
+		local mode = b and b.mode or "Hold"
+		local keyStr = serializeInput(k)
+		return string.format("[%q] = {t=\"k\", v=%q, m=%q},", path, keyStr or "nil", mode)
+	end
+	return ""
+end
+
+local function gatherConfig()
+	local lines = { "return {" }
+	for path, entry in pairs(Vextar.Registry) do
+		local s = serializeEntry(path, entry.type, entry.obj)
+		if s ~= "" then table.insert(lines, s) end
+	end
+	table.insert(lines, "}")
+	return table.concat(lines, "\n")
+end
+
+local function applyConfig(tbl)
+	local total, matched, applied = 0, 0, 0
+	for path, entry in pairs(tbl) do
+		total += 1
+		local reg = Vextar.Registry[path]
+		if reg then
+			matched += 1
+			local kind, val = entry.t, entry.v
+			local ok, err = pcall(function()
+				if kind == "b" and reg.type == "toggle" then
+					local now = val == true
+					local changed = reg.obj:Get() ~= now
+					reg.obj:Set(now, not changed)
+					applied += 1
+				elseif kind == "n" and reg.type == "slider" then
+					local now = tonumber(val) or 0
+					local changed = reg.obj:Get() ~= now
+					reg.obj:Set(now, not changed)
+					applied += 1
+				elseif kind == "c" and reg.type == "color" then
+					local now = Color3.new(val.r or 0, val.g or 0, val.b or 0)
+					local old = reg.obj:Get()
+					local changed = old.R ~= now.R or old.G ~= now.G or old.B ~= now.B
+					reg.obj:Set(now, not changed)
+					applied += 1
+				elseif kind == "s" and reg.type == "listbox" then
+					if val and reg.obj:Get() ~= val then reg.obj:Set(val, true); applied += 1 end
+				elseif kind == "k" and reg.type == "keybind" then
+					local keyEnum = deserializeInput(val)
+					local bindName = path:match("([^/]+)$")
+					local bind = Binds[bindName]
+					if bind then
+						bind.mode = entry.m or "Hold"
+						bind.active = false
+					end
+					if reg.obj and reg.obj.Set then
+						reg.obj:Set(keyEnum, true)
+					end
+					applied += 1
+				end
+			end)
+			if not ok then warn("[Vextar] apply error on " .. path .. ": " .. tostring(err)) end
+		end
+	end
+	print(string.format("[Vextar] applyConfig: total=%d matched=%d applied=%d", total, matched, applied))
+end
+
+function Vextar.Callbacks.ConfigSave(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	local content = gatherConfig()
+	if HAS_FS then
+		local ok, err = pcall(writefile, CONFIG_DIR .. "/" .. name .. ".txt", content)
+		if not ok then warn("[Vextar] save failed:", err) end
+	else
+		Vextar.ConfigMemory[name] = content
+	end
+	if Vextar._refreshConfigs then Vextar._refreshConfigs() end
+end
+
+function Vextar.Callbacks.ConfigLoad(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	local content
+	if HAS_FS then
+		local path = CONFIG_DIR .. "/" .. name .. ".txt"
+		if not isfile(path) then return end
+		local ok, data = pcall(readfile, path)
+		if not ok then return end
+		content = data
+	else
+		content = Vextar.ConfigMemory[name]
+	end
+	if not content then return end
+	local fn = loadstring(content)
+	if not fn then return end
+	local ok, tbl = pcall(fn)
+	if ok and type(tbl) == "table" then applyConfig(tbl) end
+end
+
+function Vextar.Callbacks.ConfigDelete(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	if HAS_FS then
+		local path = CONFIG_DIR .. "/" .. name .. ".txt"
+		if isfile(path) then pcall(delfile, path) end
+	else
+		Vextar.ConfigMemory[name] = nil
+	end
+	if Vextar._refreshConfigs then Vextar._refreshConfigs() end
+end
+
+function Vextar.Callbacks.ConfigRefresh()
+	if Vextar._refreshConfigs then Vextar._refreshConfigs() end
+end
+
+--// ============================================================
+--// Color Picker
+--// ============================================================
+local CP
+do
+	local cpOpen = false
+	local targetCb = nil
+	local current = { r = 1, g = 1, b = 1 }
+
+	local frame = GFrame({
+		Name = "ColorPicker", Position = UDim2.new(0.5, -120, 0.5, -100),
+		Size = UDim2.fromOffset(240, 200), Visible = false, ZIndex = 50,
+	}, gui, C.WinTop, C.WinBot, 90, "WinTop", "WinBot")
+	Round(frame, 4)
+	local st = Stroke(frame, Color3.new(1, 1, 1), 1)
+	Grad(st, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+	local tp = Frame({ Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = WHITE, ZIndex = 51 }, frame)
+	mk("UIGradient", {
+		Color = ColorSequence.new(T.AccentLight, T.AccentDark),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, tp)
+	local tb = Frame({ Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, ZIndex = 51 }, frame)
+	local title = Text({
+		Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -50, 1, -2),
+		Text = "Color", ZIndex = 51,
+	}, tb, "Text")
+	makeDraggable(tb, frame)
+
+	local prev = GFrame({ Position = UDim2.fromOffset(10, 32), Size = UDim2.fromOffset(60, 60), ZIndex = 51 }, frame,
+		Color3.new(1,1,1), Color3.new(1,1,1))
+	Stroke(prev, T.Outline, 1, "Outline")
+	Round(prev, 3)
+
+	local hexBox = Input(frame, { Position = UDim2.fromOffset(80, 32), Size = UDim2.fromOffset(150, 22), ZIndex = 51 }, "#FFFFFF", "#FFFFFF")
+	hexBox.ZIndex = 52
+
+	local function mkSlider(y, lblText, key)
+		local lbl = Text({ Position = UDim2.fromOffset(10, y), Size = UDim2.fromOffset(12, 14), Text = lblText, ZIndex = 51 }, frame, "Text")
+		local bar = GFrame({ Position = UDim2.fromOffset(24, y + 2), Size = UDim2.fromOffset(180, 10), ZIndex = 51 }, frame, C.InTop, C.InBot, 90, "InTop", "InBot")
+		Stroke(bar, T.Outline, 1, "Outline")
+		Round(bar, 2)
+		local fill = GFrame({ Size = UDim2.fromScale(0, 1), ZIndex = 52 }, bar, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+		Round(fill, 2)
+		local valLbl = Text({ Position = UDim2.fromOffset(210, y), Size = UDim2.fromOffset(24, 14), TextXAlignment = RIGHT, ZIndex = 51 }, frame, "Dim")
+		local function setFromX(x)
+			local a, w = bar.AbsolutePosition.X, bar.AbsoluteSize.X
+			local v = math.clamp((x - a) / w, 0, 1)
+			current[key] = v
+			fill.Size = UDim2.fromScale(v, 1)
+			valLbl.Text = tostring(math.floor(v * 255 + 0.5))
+			prev:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(
+				Color3.new(current.r, current.g, current.b),
+				Color3.new(current.r, current.g, current.b)
+			)
+			hexBox.Text = string.format("#%02X%02X%02X",
+				math.floor(current.r * 255 + 0.5),
+				math.floor(current.g * 255 + 0.5),
+				math.floor(current.b * 255 + 0.5))
+		end
+		local dragging = false
+		bar.InputBegan:Connect(function(i) if isPress(i) then dragging = true; setFromX(i.Position.X) end end)
+		UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
+		UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then setFromX(i.Position.X) end end)
+		return { fill = fill, val = valLbl, setFromX = setFromX, bar = bar }
+	end
+
+	local rS = mkSlider(100, "R", "r")
+	local gS = mkSlider(118, "G", "g")
+	local bS = mkSlider(136, "B", "b")
+
+	local function syncSliders()
+		rS.fill.Size = UDim2.fromScale(current.r, 1); rS.val.Text = tostring(math.floor(current.r * 255 + 0.5))
+		gS.fill.Size = UDim2.fromScale(current.g, 1); gS.val.Text = tostring(math.floor(current.g * 255 + 0.5))
+		bS.fill.Size = UDim2.fromScale(current.b, 1); bS.val.Text = tostring(math.floor(current.b * 255 + 0.5))
+		hexBox.Text = string.format("#%02X%02X%02X",
+			math.floor(current.r * 255 + 0.5),
+			math.floor(current.g * 255 + 0.5),
+			math.floor(current.b * 255 + 0.5))
+		prev:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new(
+			Color3.new(current.r, current.g, current.b),
+			Color3.new(current.r, current.g, current.b))
+	end
+
+	hexBox.FocusLost:Connect(function()
+		local hex = hexBox.Text:gsub("#", "")
+		local ok, r, g, b = pcall(function()
+			return tonumber(hex:sub(1,2), 16), tonumber(hex:sub(3,4), 16), tonumber(hex:sub(5,6), 16)
+		end)
+		if ok and r and g and b then
+			current.r = r / 255; current.g = g / 255; current.b = b / 255
+			syncSliders()
+		else
+			syncSliders()
+		end
+	end)
+
+	local okBtn = GFrame({ Position = UDim2.fromOffset(10, 160), Size = UDim2.fromOffset(105, 22), ZIndex = 51 }, frame, C.BtnTop, C.BtnBot, 90, "BtnTop", "BtnBot")
+	Stroke(okBtn, T.Outline, 1, "Outline")
+	Round(okBtn, 3)
+	local okb = Button({ Size = UDim2.fromScale(1, 1), Text = "Apply", ZIndex = 52 }, okBtn, "Text")
+	local cancelBtn = GFrame({ Position = UDim2.fromOffset(125, 160), Size = UDim2.fromOffset(105, 22), ZIndex = 51 }, frame, C.BtnTop, C.BtnBot, 90, "BtnTop", "BtnBot")
+	Stroke(cancelBtn, T.Outline, 1, "Outline")
+	Round(cancelBtn, 3)
+	local cb = Button({ Size = UDim2.fromScale(1, 1), Text = "Cancel", ZIndex = 52 }, cancelBtn, "Text")
+
+	okb.MouseButton1Click:Connect(function()
+		frame.Visible = false
+		cpOpen = false
+		if targetCb then
+			local c = Color3.new(current.r, current.g, current.b)
+			targetCb(c)
+		end
+	end)
+	cb.MouseButton1Click:Connect(function()
+		frame.Visible = false
+		cpOpen = false
+	end)
+
+	CP = {
+		open = function(titleText, color, cb)
+			targetCb = cb
+			current.r = color.R; current.g = color.G; current.b = color.B
+			title.Text = titleText or "Color"
+			syncSliders()
+			frame.Visible = true
+			cpOpen = true
+		end,
+		close = function()
+			frame.Visible = false
+			cpOpen = false
+		end,
+		isOpen = function() return cpOpen end,
+	}
+end
+Vextar.ColorPicker = CP
+
+--// ============================================================
+--// Theme serialize
+--// ============================================================
+local THEME_DIR = "Vextar/themes"
+if HAS_FS then
+	pcall(function()
+		if not isfolder(THEME_DIR) then makefolder(THEME_DIR) end
+	end)
+end
+
+local THEME_KEYS_T = { "Accent", "AccentLight", "AccentDark", "AccentDim", "Outline", "Text", "Dim" }
+local THEME_KEYS_C = { "WinTop", "WinBot", "BodyTop", "BodyBot", "SecTop", "SecBot",
+	"HeadTop", "HeadBot", "BtnTop", "BtnBot", "InTop", "InBot", "OffTop", "OffBot" }
+
+local function gatherTheme()
+	local lines = { "return {" }
+	for _, k in ipairs(THEME_KEYS_T) do
+		local c = T[k]
+		table.insert(lines, string.format("[%q] = {r=%f,g=%f,b=%f},", k, c.R, c.G, c.B))
+	end
+	for _, k in ipairs(THEME_KEYS_C) do
+		local c = C[k]
+		table.insert(lines, string.format("[%q] = {r=%f,g=%f,b=%f},", k, c.R, c.G, c.B))
+	end
+	table.insert(lines, "}")
+	return table.concat(lines, "\n")
+end
+
+local function applyTheme(tbl)
+	for k, v in pairs(tbl) do
+		if type(v) == "table" and v.r and v.g and v.b then
+			Theme.SetColor(k, Color3.new(v.r, v.g, v.b))
+		end
+	end
+end
+
+function Vextar.Callbacks.ThemeSave(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	local content = gatherTheme()
+	if HAS_FS then
+		local ok, err = pcall(writefile, THEME_DIR .. "/" .. name .. ".txt", content)
+		if not ok then warn("[Vextar] theme save failed:", err) end
+	else
+		Vextar.ThemeMemory[name] = content
+	end
+	if Vextar._refreshThemes then Vextar._refreshThemes() end
+end
+
+function Vextar.Callbacks.ThemeLoad(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	local content
+	if HAS_FS then
+		local path = THEME_DIR .. "/" .. name .. ".txt"
+		if not isfile(path) then return end
+		local ok, data = pcall(readfile, path)
+		if not ok then return end
+		content = data
+	else
+		content = Vextar.ThemeMemory[name]
+	end
+	if not content then return end
+	local fn = loadstring(content)
+	if not fn then return end
+	local ok, tbl = pcall(fn)
+	if ok and type(tbl) == "table" then applyTheme(tbl) end
+end
+
+function Vextar.Callbacks.ThemeDelete(name)
+	if not name or name == "" then return end
+	name = name:gsub("[/\\:*?\"<>|]", "_")
+	if HAS_FS then
+		local path = THEME_DIR .. "/" .. name .. ".txt"
+		if isfile(path) then pcall(delfile, path) end
+	else
+		Vextar.ThemeMemory[name] = nil
+	end
+	if Vextar._refreshThemes then Vextar._refreshThemes() end
+end
+
+function Vextar.Callbacks.ThemeRefresh()
+	if Vextar._refreshThemes then Vextar._refreshThemes() end
+end
+
+function Vextar.Callbacks.ThemeReset()
+	for k, v in pairs(THEME_DEFAULTS.T) do Theme.SetColor(k, v) end
+	for k, v in pairs(THEME_DEFAULTS.C) do Theme.SetColor(k, v) end
+	if Vextar._refreshThemeSwatches then Vextar._refreshThemeSwatches() end
+end
+
+--// ============================================================
+--// COMBAT
+--// ============================================================
+local combat = addTab("Combat")
+do
+	local L, R = combat:Columns()
+
+	local aim = Section(L, "Aimbot")
+	local aimEnabled = aim:Toggle("Enabled", false, function(on) Vextar.Callbacks.AimbotEnabled(on) end)
+	aim:Keybind("Aim Key", nil, nil)
+	aim:Slider("FOV", { Min = 0, Max = 360, Default = 0, Suffix = "°" }, function(v) Vextar.Callbacks.AimbotFOV(v) end)
+	aim:Slider("Smoothing", { Min = 1, Max = 30, Default = 1, Decimals = 1 }, function(v) Vextar.Callbacks.AimbotSmoothing(v) end)
+	aim:Colorpicker("FOV Color", Color3.fromRGB(205, 70, 70), nil)
+
+	local aimTarget = Section(L, "Target")
+	aimTarget:Listbox({ "Head", "Chest", "Stomach", "Closest Part" }, 70, function(v) Vextar.Callbacks.AimbotHitbox(v) end)
+	aimTarget:Toggle("Team Check", false, function(on) Vextar.Callbacks.AimbotTeamCheck(on) end)
+	aimTarget:Toggle("Wall Check", false, function(on) Vextar.Callbacks.AimbotWallCheck(on) end)
+	aimTarget:Toggle("Draw FOV", false, nil)
+
+	local trig = Section(R, "Triggerbot")
+	trig:Toggle("Enabled", false, function(on) Vextar.Callbacks.TriggerbotEnabled(on) end)
+	trig:Slider("Delay", { Min = 0, Max = 500, Default = 0, Suffix = "ms" }, function(v) Vextar.Callbacks.TriggerbotDelay(v) end)
+	trig:Keybind("Trigger Key", nil, nil)
+end
+
+--// ============================================================
+--// MISC
+--// ============================================================
+local misc = addTab("Misc")
+do
+	local L, R = misc:Columns()
+
+	local move = Section(L, "Movement")
+	local ws = move:Toggle("WalkSpeed", false, function(on) Vextar.Callbacks.WalkSpeedEnabled(on) end)
+	move:Slider("Speed", { Min = 16, Max = 200, Default = 16 }, function(v) Vextar.Callbacks.WalkSpeedValue(v) end)
+	local jp = move:Toggle("JumpPower", false, function(on) Vextar.Callbacks.JumpPowerEnabled(on) end)
+	move:Slider("Jump", { Min = 50, Max = 300, Default = 50 }, function(v) Vextar.Callbacks.JumpPowerValue(v) end)
+	move:Keybind("NoClip Key", nil, nil)
+
+	local util = Section(L, "Utility")
+	util:Toggle("Fullbright", false, function(on) Vextar.Callbacks.Fullbright(on) end)
+	util:Toggle("NoClip", false, function(on) Vextar.Callbacks.NoClip(on) end)
+	util:Toggle("Anti-AFK", false, function(on) Vextar.Callbacks.AntiAFK(on) end)
+
+	local server = Section(R, "Server")
+	server:Button("Server Hop", function() Vextar.Callbacks.ServerHop() end)
+	server:Button("Rejoin", function() Vextar.Callbacks.Rejoin() end)
+	server:Label("Server Hop ищет публичный сервер с наименьшим пингом. Rejoin переподключает к текущему.")
+end
+
+--// ============================================================
+--// VISUAL
+--// ============================================================
+local visual = addTab("Visual")
+do
+	local L, R = visual:Columns()
+
+	local espMain = Section(L, "ESP")
+	espMain:Toggle("Enabled", false, function(on) Vextar.Callbacks.ESPEnabled(on) end, {})
+	espMain:Toggle("Boxes", false, function(on) Vextar.Callbacks.ESPBoxes(on) end)
+	espMain:Toggle("Skeleton", false, function(on) Vextar.Callbacks.ESPSkeleton(on) end)
+	espMain:Toggle("Name", false, function(on) Vextar.Callbacks.ESPName(on) end)
+	espMain:Toggle("Health Bar", false, function(on) Vextar.Callbacks.ESPHealth(on) end)
+	espMain:Toggle("Distance", false, function(on) Vextar.Callbacks.ESPDistance(on) end)
+	espMain:Toggle("Team Check", false, function(on) Vextar.Callbacks.ESPTeamCheck(on) end)
+
+	local espStyle = Section(L, "Box Style")
+	espStyle:Listbox({ "2D", "Corner", "3D" }, 60, function(v) Vextar.Callbacks.ESPBoxStyle(v) end)
+
+	local chams = Section(R, "Chams")
+	chams:Toggle("Enabled", false, function(on) Vextar.Callbacks.ESPChamsEnabled(on) end)
+	chams:Colorpicker("Chams Color", Color3.fromRGB(255, 60, 60), function(c) Vextar.Callbacks.ESPChamsColor(c) end)
+	chams:Slider("Transparency", { Min = 0, Max = 1, Default = 0, Decimals = 2 }, function(v) Vextar.Callbacks.ESPChamsTransparency(v) end)
+
+	local tracer = Section(R, "Tracers")
+	tracer:Toggle("Enabled", false, function(on) Vextar.Callbacks.ESPTracerEnabled(on) end)
+	tracer:Listbox({ "Top", "Center", "Mouse" }, 60, function(v) Vextar.Callbacks.ESPTracerFrom(v) end)
+
+	local colors = Section(R, "Colors")
+	colors:Colorpicker("Box", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPBoxColor(c) end)
+	colors:Colorpicker("Skeleton", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPSkeletonColor(c) end)
+	colors:Colorpicker("Text", Color3.fromRGB(255, 255, 255), function(c) Vextar.Callbacks.ESPTextColor(c) end)
+	colors:Slider("Text Size", { Min = 8, Max = 20, Default = 8 }, function(v) end)
+end
+
+--// ============================================================
+--// PLAYERS
+--// ============================================================
+local plTab = addTab("Players")
+do
+	local page = plTab.Page
+	local priorities, selectedPlayer, filter = {}, nil, ""
+	local NEXT = { Neutral = "Friend", Friend = "Enemy", Enemy = "Neutral" }
+	local PRIO_COLORS = { Neutral = T.Text, Friend = Color3.fromRGB(110, 200, 110), Enemy = T.Accent }
+
+	local search = Input(page, { Size = UDim2.new(1, 0, 0, 22) }, "Search", "")
+	local listBox = GFrame({ Position = UDim2.fromOffset(0, 28), Size = UDim2.new(1, 0, 1, -122) }, page, C.InTop, C.InBot, 90, "InTop", "InBot")
+	Stroke(listBox, T.Outline, 1, "Outline")
+	Round(listBox, 3)
+	local head = GFrame({ Size = UDim2.new(1, 0, 0, 20) }, listBox, C.HeadTop, C.HeadBot, 90, "HeadTop", "HeadBot")
+	Round(head, 3)
+	for i, h in ipairs({ "Name", "Team", "Priority" }) do
+		Text({ Position = UDim2.new((i - 1) / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), Text = h, TextXAlignment = CENTER }, head, "Text")
+	end
+	local rowsHolder = mk("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 1, -22),
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = T.Accent,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y,
+	}, listBox)
+	List(rowsHolder)
+
+	local panel = GFrame({ Position = UDim2.new(0, 0, 1, -88), Size = UDim2.new(1, 0, 0, 88) }, page, C.SecTop, C.SecBot, 90, "SecTop", "SecBot")
+	Stroke(panel, T.AccentDim, 1, "AccentDim")
+	Round(panel, 3)
+	local avatar = mk("ImageLabel", {
+		Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(52, 52),
+		BackgroundColor3 = C.OffBot, BorderSizePixel = 0,
+	}, panel)
+	Stroke(avatar, T.Outline, 1, "Outline")
+	Round(avatar, 3)
+	local nameLbl = Text({ Position = UDim2.fromOffset(74, 10), Size = UDim2.new(0.5, 0, 0, 14), Text = "Name: -" }, panel, "Text")
+	local prioLbl = Text({ Position = UDim2.fromOffset(74, 26), Size = UDim2.new(0.5, 0, 0, 14), Text = "Priority: -" }, panel, "Text")
+	local teamLbl = Text({ Position = UDim2.fromOffset(74, 42), Size = UDim2.new(0.5, 0, 0, 14), Text = "Team: -" }, panel, "Text")
+
+	local right = Frame({ AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(124, 74), BackgroundTransparency = 1 }, panel)
+	Text({ Size = UDim2.new(1, 0, 0, 14), Text = "Priority (click)" }, right, "Text")
+	local refresh, updateInfo
+	local _, prioBtn = MakeButton(right, { Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 18) }, "Neutral", function()
+		if selectedPlayer then
+			priorities[selectedPlayer.Name] = NEXT[priorities[selectedPlayer.Name] or "Neutral"]
+			updateInfo()
+			refresh()
+		end
+	end)
+	MakeButton(right, { Position = UDim2.fromOffset(0, 37), Size = UDim2.new(1, 0, 0, 18) }, "Teleport", function()
+		if selectedPlayer then Vextar.Callbacks.Teleport(selectedPlayer) end
+	end)
+	MakeButton(right, { Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 0, 18) }, "Print Priorities", function()
+		Vextar.Callbacks.PrintPriorities(priorities)
+	end)
+
+	function updateInfo()
+		if not selectedPlayer then return end
+		local pr = priorities[selectedPlayer.Name] or "Neutral"
+		nameLbl.Text = "Name: " .. selectedPlayer.Name
+		prioLbl.Text = "Priority: " .. pr
+		prioLbl.TextColor3 = PRIO_COLORS[pr]
+		teamLbl.Text = "Team: " .. (selectedPlayer.Team and selectedPlayer.Team.Name or "None")
+		avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. selectedPlayer.UserId .. "&w=60&h=60"
+		prioBtn.Text = pr
+		prioBtn.TextColor3 = PRIO_COLORS[pr]
+	end
+
+	function refresh()
+		for _, c in ipairs(rowsHolder:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		for i, p in ipairs(Players:GetPlayers()) do
+			if filter == "" or p.Name:lower():find(filter:lower(), 1, true) then
+				local pr = priorities[p.Name] or "Neutral"
+				local row = Button({ Size = UDim2.new(1, 0, 0, 18), LayoutOrder = i }, rowsHolder)
+				if p == selectedPlayer then row.BackgroundTransparency = 0.85; row.BackgroundColor3 = T.Accent end
+				row.MouseEnter:Connect(function()
+					if p ~= selectedPlayer then row.BackgroundColor3 = WHITE; row.BackgroundTransparency = 0.95 end
+				end)
+				row.MouseLeave:Connect(function()
+					if p ~= selectedPlayer then row.BackgroundTransparency = 1 end
+				end)
+				Text({ Size = UDim2.new(1 / 3, 0, 1, 0), Text = p.Name, TextXAlignment = CENTER, TextColor3 = PRIO_COLORS[pr] }, row)
+				Text({ Position = UDim2.new(1 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), Text = p.Team and p.Team.Name or "None", TextXAlignment = CENTER }, row, "Text")
+				Text({ Position = UDim2.new(2 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), Text = pr, TextXAlignment = CENTER, TextColor3 = PRIO_COLORS[pr] }, row)
+				row.MouseButton1Click:Connect(function()
+					selectedPlayer = p
+					updateInfo()
+					refresh()
+				end)
+			end
+		end
+	end
+	search:GetPropertyChangedSignal("Text"):Connect(function()
+		filter = search.Text
+		refresh()
+	end)
+	Players.PlayerAdded:Connect(refresh)
+	Players.PlayerRemoving:Connect(function(p)
+		if selectedPlayer == p then selectedPlayer = nil end
+		task.defer(refresh)
+	end)
+	refresh()
+end
+
+--// ============================================================
+--// SETTINGS
+--// ============================================================
+local settings = addTab("Settings")
+do
+	local L, R = settings:Columns()
+	local menuKey = Enum.KeyCode.V
+
+	local cfg = Section(L, "Configuration")
+	cfg:Label("Configs")
+	local nameBox
+	local cfgList = cfg:Listbox({ "Default" }, 110, function(o) if nameBox then nameBox.Text = o end end)
+	nameBox = cfg:TextBox("Config Name:", "", "")
+	cfg:ButtonRow({
+		{ "Save", function() Vextar.Callbacks.ConfigSave(nameBox.Text) end },
+		{ "Load", function() Vextar.Callbacks.ConfigLoad(cfgList:Get() or nameBox.Text) end },
+	})
+	cfg:ButtonRow({
+		{ "Delete", function() Vextar.Callbacks.ConfigDelete(cfgList:Get() or nameBox.Text) end },
+		{ "Refresh", function() Vextar.Callbacks.ConfigRefresh() end },
+	})
+
+	function Vextar._refreshConfigs()
+		local prev = cfgList:Get()
+		local names = {}
+		if HAS_FS then
+			local ok, files = pcall(listfiles, CONFIG_DIR)
+			if ok and files then
+				for _, fp in ipairs(files) do
+					local nm = fp:match("([^/\\]+)%.txt$")
+					if nm then table.insert(names, nm) end
+				end
+			end
+		else
+			for nm in pairs(Vextar.ConfigMemory) do table.insert(names, nm) end
+		end
+		table.sort(names)
+		if #names == 0 then names = { "Default" } end
+		cfgList:SetOptions(names)
+		if prev then
+			for _, n in ipairs(names) do
+				if n == prev then cfgList:Set(prev, true); if nameBox then nameBox.Text = prev end; break end
+			end
+		end
+	end
+	task.defer(Vextar._refreshConfigs)
+
+	local menu = Section(L, "Menu")
+	menu:Keybind("Menu Bind", Enum.KeyCode.V, function(k) menuKey = k end)
+	menu:Slider("Tweening Speed", { Min = 0, Max = 2, Default = 0, Decimals = 1, Suffix = "s" })
+
+	local hud = Section(R, "HUD")
+	local hudState = { watermark = false, fps = false, ping = false, refresh = 0 }
+
+	local wm = GFrame({
+		Name = "Watermark",
+		Position = UDim2.fromOffset(20, 20),
+		Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY,
+		Visible = hudState.watermark,
+	}, gui, C.WinTop, C.WinBot, 90, "WinTop", "WinBot")
+	Round(wm, 3)
+	local wmStroke = Stroke(wm, Color3.new(1, 1, 1))
+	Grad(wmStroke, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+	GFrame({ Position = UDim2.fromOffset(0, 4), Size = UDim2.new(0, 2, 1, -8) }, wm, T.AccentLight, T.AccentDark, 90, "AccentLight", "AccentDark")
+	local wmPad = Pad(wm, 0, 0, 0, 0)
+	wmPad.PaddingLeft = UDim.new(0, 8)
+	wmPad.PaddingRight = UDim.new(0, 10)
+	wmPad.PaddingTop = UDim.new(0, 4)
+	wmPad.PaddingBottom = UDim.new(0, 5)
+	local wmRow = Frame({ Size = UDim2.new(0, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1 }, wm)
+	mk("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 0),
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+	}, wmRow)
+	local function wmText(txt, color, order, role)
+		return Text({
+			Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
+			Text = txt, TextColor3 = color or T.Text, LayoutOrder = order,
+		}, wmRow, role)
+	end
+	local wmBrand = wmText("Vextar", T.Accent, 1, "Accent")
+	local wmSep1 = wmText(" | ", T.Dim, 2, "Dim")
+	local wmUser = wmText(LP.Name, T.Text, 3, "Text")
+	local wmSep2 = wmText(" | ", T.Dim, 4, "Dim")
+	local wmFps = wmText("FPS: --", T.Text, 5, "Text")
+	local wmSep3 = wmText(" | ", T.Dim, 6, "Dim")
+	local wmPing = wmText("Ping: --", T.Text, 7, "Text")
+	makeDraggable(wm, wm)
+
+	local Stats = game:GetService("Stats")
+	local frames, fpsAccum, pingCache = 0, 0, 0
+	local refreshAccum = 0
+	local serverStats = Stats.Network and Stats.Network.ServerStatsItem
+	local pingStat = serverStats and serverStats["Data Ping"]
+	RunService.RenderStepped:Connect(function(dt)
+		frames += 1
+		fpsAccum += dt
+		refreshAccum += dt
+		if pingStat then
+			local ok, v = pcall(function() return pingStat:GetValue() end)
+			if ok and v then pingCache = math.floor(v) end
+		end
+		if refreshAccum >= math.max(hudState.refresh, 0.05) then
+			local fps = math.floor(frames / fpsAccum + 0.5)
+			frames, fpsAccum = 0, 0
+			refreshAccum = 0
+			wmFps.Text = hudState.fps and ("FPS: " .. fps) or "FPS: --"
+			wmPing.Text = hudState.ping and ("Ping: " .. pingCache) or "Ping: --"
+			wmFps.Visible = hudState.watermark and hudState.fps
+			wmPing.Visible = hudState.watermark and hudState.ping
+			wmSep2.Visible = hudState.watermark and (hudState.fps or hudState.ping)
+			wmSep3.Visible = hudState.watermark and hudState.ping and hudState.fps
+			wm.Visible = hudState.watermark
+		end
+	end)
+
+	hud:Toggle("Watermark", false, function(v)
+		hudState.watermark = v
+		wm.Visible = v
+	end)
+	hud:Label("Options")
+	hud:Toggle("FPS", false, function(v) hudState.fps = v end)
+	hud:Toggle("Ping", false, function(v) hudState.ping = v end)
+	hud:Slider("Refresh Rate", { Min = 0, Max = 1, Default = 0, Decimals = 1, Suffix = "s" }, function(v)
+		hudState.refresh = v
+	end)
+	hud:Toggle("Keybind List", true, function(v) kbFrame.Visible = v end)
+
+	local th = Section(R, "Theming")
+	local themeDefs = {
+		{ "Accent", T.Accent },
+		{ "Accent Light", T.AccentLight },
+		{ "Accent Dark", T.AccentDark },
+		{ "Accent Dim", T.AccentDim },
+		{ "Outline", T.Outline },
+		{ "Text Color", T.Text },
+		{ "Deselected Text", T.Dim },
+		{ "Backgrounds Top", C.BodyTop },
+		{ "Backgrounds Bot", C.BodyBot },
+		{ "Main BG Top", C.SecTop },
+		{ "Main BG Bot", C.SecBot },
+		{ "High Contrast Top", C.BtnTop },
+		{ "High Contrast Bot", C.BtnBot },
+	}
+	local themeRoleMap = {
+		["Accent"] = "Accent", ["Accent Light"] = "AccentLight", ["Accent Dark"] = "AccentDark",
+		["Accent Dim"] = "AccentDim", ["Outline"] = "Outline", ["Text Color"] = "Text",
+		["Deselected Text"] = "Dim", ["Backgrounds Top"] = "BodyTop", ["Backgrounds Bot"] = "BodyBot",
+		["Main BG Top"] = "SecTop", ["Main BG Bot"] = "SecBot",
+		["High Contrast Top"] = "BtnTop", ["High Contrast Bot"] = "BtnBot",
+	}
+	local themeColorRows = {}
+	for _, d in ipairs(themeDefs) do
+		local label, default = d[1], d[2]
+		local role = themeRoleMap[label]
+		local cr = th:ColorRow(label, default, function(c)
+			Theme.SetColor(role, c)
+			if role == "Accent" then
+				Theme.SetColor("AccentLight", c:Lerp(WHITE, 0.15))
+				Theme.SetColor("AccentDark", c:Lerp(Color3.new(0, 0, 0), 0.35))
+			end
+		end)
+		table.insert(themeColorRows, { role = role, obj = cr, default = default })
+	end
+	function Vextar._refreshThemeSwatches()
+		for _, e in ipairs(themeColorRows) do
+			local def = THEME_DEFAULTS.T[e.role] or THEME_DEFAULTS.C[e.role] or e.default
+			e.obj:Set(def, true)
+		end
+	end
+
+	local themeBox = th:TextBox("Theme Name:", "Theme name here", "")
+	local themeList = th:Listbox({ "Default" }, 80, function(o) if themeBox then themeBox.Text = o end end)
+	th:ButtonRow({
+		{ "Save", function() Vextar.Callbacks.ThemeSave(themeBox.Text) end },
+		{ "Load", function() Vextar.Callbacks.ThemeLoad(themeList:Get() or themeBox.Text) end },
+	})
+	th:ButtonRow({
+		{ "Delete", function() Vextar.Callbacks.ThemeDelete(themeList:Get() or themeBox.Text) end },
+		{ "Refresh", function() Vextar.Callbacks.ThemeRefresh() end },
+	})
+	th:ButtonRow({
+		{ "Reset", function() Vextar.Callbacks.ThemeReset() end },
+	})
+
+	function Vextar._refreshThemes()
+		local prev = themeList:Get()
+		local names = {}
+		if HAS_FS then
+			local ok, files = pcall(listfiles, THEME_DIR)
+			if ok and files then
+				for _, fp in ipairs(files) do
+					local nm = fp:match("([^/\\]+)%.txt$")
+					if nm then table.insert(names, nm) end
+				end
+			end
+		else
+			for nm in pairs(Vextar.ThemeMemory) do table.insert(names, nm) end
+		end
+		table.sort(names)
+		if #names == 0 then names = { "Default" } end
+		themeList:SetOptions(names)
+		if prev then
+			for _, n in ipairs(names) do
+				if n == prev then themeList:Set(prev, true); if themeBox then themeBox.Text = prev end; break end
+			end
+		end
+	end
+	task.defer(Vextar._refreshThemes)
+
+	UIS.InputBegan:Connect(function(i, gp)
+		if gp or Vextar.Listening then return end
+		if menuKey and i.KeyCode == menuKey then window.Visible = not window.Visible end
+	end)
+end
+
+kbTitle.Text = '<font color="#' .. T.Accent:ToHex() .. '">K</font>eybinds'
+
+showTab(combat)
+
+Vextar.Window = window
+Vextar.EspPreview = espPreview
+Vextar.EspSlots = espSlots
+return Vextar
