@@ -59,6 +59,8 @@ local Vextar = {
 		AimbotSmoothing = function(v) end,
 		AimbotTeamCheck = function(on) end,
 		AimbotWallCheck = function(on) end,
+		AimbotDrawFOV = function(on) end,
+		AimbotFOVColor = function(color) end,
 		TriggerbotEnabled = function(on) end,
 		TriggerbotDelay = function(v) end,
 
@@ -1960,13 +1962,15 @@ do
 	linkBind("Aim Key", aimEnabled)
 	aim:Slider("FOV", { Min = 0, Max = 360, Default = 0, Suffix = "°" }, function(v) Vextar.Callbacks.AimbotFOV(v) end)
 	aim:Slider("Smoothing", { Min = 1, Max = 30, Default = 1, Decimals = 1 }, function(v) Vextar.Callbacks.AimbotSmoothing(v) end)
-	aim:Colorpicker("FOV Color", Color3.fromRGB(205, 70, 70), nil)
+	aim:Colorpicker("FOV Color", Color3.fromRGB(205, 70, 70), function(color) Vextar.Callbacks.AimbotFOVColor(color) end)
 
 	local aimTarget = Section(L, "Target")
-	aimTarget:Listbox({ "Head", "Chest", "Stomach", "Closest Part" }, 70, function(v) Vextar.Callbacks.AimbotHitbox(v) end)
+	local hitboxList = aimTarget:Listbox({ "Head", "Chest", "Stomach", "Closest Part" }, 70, function(v) Vextar.Callbacks.AimbotHitbox(v) end)
+	hitboxList:Set("Head", true)
+	Vextar.Registry["Target/Hitbox"] = { type = "listbox", obj = hitboxList, path = "Target/Hitbox" }
 	aimTarget:Toggle("Team Check", false, function(on) Vextar.Callbacks.AimbotTeamCheck(on) end)
 	aimTarget:Toggle("Wall Check", false, function(on) Vextar.Callbacks.AimbotWallCheck(on) end)
-	aimTarget:Toggle("Draw FOV", false, nil)
+	aimTarget:Toggle("Draw FOV", false, function(on) Vextar.Callbacks.AimbotDrawFOV(on) end)
 
 	local trig = Section(R, "Triggerbot")
 	local trigEnabled = trig:Toggle("Enabled", false, function(on) Vextar.Callbacks.TriggerbotEnabled(on) end)
@@ -2462,6 +2466,138 @@ do
 	Movement.init(Vextar, State)
 	Vextar.State = State
 	Vextar.Modules = { Movement = Movement }
+end
+
+--// ============================================================
+--// Combat: camera aim + angular FOV
+--// ============================================================
+do
+	local A = {
+		enabled = false, draw = false, fov = 0, smoothing = 1,
+		hitbox = "Head", teamCheck = false, wallCheck = false,
+		color = Color3.fromRGB(205, 70, 70),
+	}
+	local hitboxes = {
+		Head = { "Head" },
+		Chest = { "UpperTorso", "Torso", "HumanoidRootPart" },
+		Stomach = { "LowerTorso", "Torso", "HumanoidRootPart" },
+		["Closest Part"] = {
+			"Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart",
+			"LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
+			"LeftHand", "RightHand", "LeftUpperLeg", "RightUpperLeg",
+			"LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot",
+			"Left Arm", "Right Arm", "Left Leg", "Right Leg",
+		},
+	}
+	local fovGui = mk("ScreenGui", {
+		Name = "VextarCombatOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = gui.DisplayOrder - 2, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Enabled = false,
+	}, gui.Parent)
+	local ring = Frame({
+		Name = "FOV", AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+		BackgroundTransparency = 1, Active = false, Visible = false,
+	}, fovGui)
+	mk("UICorner", { CornerRadius = UDim.new(0.5, 0) }, ring)
+	local ringStroke = Stroke(ring, A.color, 1)
+
+	local function drawFov(camera)
+		fovGui.Enabled = A.draw and camera ~= nil and A.fov > 0
+		if not fovGui.Enabled then ring.Visible = false; return end
+		local size = camera.ViewportSize
+		if size.Y <= 0 or A.fov >= 180 then ring.Visible = false; return end
+		local focal = size.Y / (2 * math.tan(math.rad(camera.FieldOfView * 0.5)))
+		local radius = focal * math.tan(math.rad(A.fov * 0.5))
+		-- Once the circumference is outside the viewport there is nothing to draw.
+		if radius > size.Magnitude * 0.5 + 2 or radius < 0.5 then
+			ring.Visible = false
+			return
+		end
+		ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
+		ringStroke.Color = A.color
+		ring.Visible = true
+	end
+
+	local function sameTeam(player)
+		return A.teamCheck and not LP.Neutral and not player.Neutral
+			and LP.Team ~= nil and player.Team == LP.Team
+	end
+
+	local function selectTarget(camera, localChar)
+		local origin = camera.CFrame.Position
+		local center = camera.ViewportSize * 0.5
+		local forward = camera.CFrame.LookVector
+		local minDot = math.cos(math.rad(math.min(A.fov, 180) * 0.5))
+		local best, bestScore = nil, math.huge
+		local rayParams
+		if A.wallCheck then
+			rayParams = RaycastParams.new()
+			rayParams.FilterType = Enum.RaycastFilterType.Exclude
+			rayParams.FilterDescendantsInstances = { localChar, camera }
+			rayParams.IgnoreWater = true
+		end
+		local names = hitboxes[A.hitbox] or hitboxes.Head
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LP and not sameTeam(player) then
+				local char = player.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum and hum.Health > 0 then
+					for _, name in ipairs(names) do
+						local part = char:FindFirstChild(name)
+						if part and part:IsA("BasePart") then
+							local delta = part.Position - origin
+							if delta.Magnitude > 0.001 and forward:Dot(delta.Unit) >= minDot then
+								local point, onScreen = camera:WorldToViewportPoint(part.Position)
+								if onScreen and point.Z > 0 then
+									local score = (Vector2.new(point.X, point.Y) - center).Magnitude
+									if score < bestScore then
+										local obstruction = rayParams and workspace:Raycast(origin, delta, rayParams)
+										if not obstruction or obstruction.Instance:IsDescendantOf(char) then
+											best, bestScore = part, score
+										end
+									end
+								end
+							end
+							if A.hitbox ~= "Closest Part" then break end
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local callbacks = Vextar.Callbacks
+	callbacks.AimbotEnabled = function(on) A.enabled = on == true end
+	callbacks.AimbotFOV = function(v) A.fov = math.clamp(v, 0, 360) end
+	callbacks.AimbotSmoothing = function(v) A.smoothing = math.clamp(v, 1, 30) end
+	callbacks.AimbotHitbox = function(v) if hitboxes[v] then A.hitbox = v end end
+	callbacks.AimbotTeamCheck = function(on) A.teamCheck = on == true end
+	callbacks.AimbotWallCheck = function(on) A.wallCheck = on == true end
+	callbacks.AimbotDrawFOV = function(on) A.draw = on == true end
+	callbacks.AimbotFOVColor = function(color) A.color = color end
+
+	local renderName = "VextarCombat_" .. game:GetService("HttpService"):GenerateGUID(false)
+	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+		local camera = workspace.CurrentCamera
+		drawFov(camera)
+		if not camera or not A.enabled or A.fov <= 0 or Vextar.Listening or UIS:GetFocusedTextBox() then return end
+		local char = LP.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return end
+		local target = selectTarget(camera, char)
+		if not target then return end
+		local current = camera.CFrame
+		local goal = CFrame.lookAt(current.Position, target.Position)
+		local alpha = A.smoothing <= 1 and 1 or (1 - math.exp(-math.max(dt, 0) * 60 / A.smoothing))
+		camera.CFrame = current:Lerp(goal, math.clamp(alpha, 0, 1))
+	end)
+	gui.Destroying:Connect(function()
+		RunService:UnbindFromRenderStep(renderName)
+		fovGui:Destroy()
+	end)
+	Vextar.Combat = A
 end
 
 return Vextar
