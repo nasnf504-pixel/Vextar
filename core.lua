@@ -1022,6 +1022,39 @@ viewport.CurrentCamera = vpCam
 
 local worldModel = mk("WorldModel", {}, viewport)
 
+-- Shared health-bar styling for Preview and the existing overlay.
+local function createHealthBar(parent, zIndex)
+	local bg = GFrame({
+		Size = UDim2.fromOffset(3, 0), Visible = false,
+		ZIndex = zIndex, Active = false,
+	}, parent, C.InTop, C.InBot, 90)
+	Stroke(bg, T.Outline, 1)
+	Round(bg, 1)
+	local fill = GFrame({
+		AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+		Size = UDim2.fromScale(1, 0), Visible = false,
+		ZIndex = zIndex + 1, Active = false,
+	}, bg, Color3.fromRGB(132, 235, 132), Color3.fromRGB(41, 137, 41), 90)
+	Round(fill, 1)
+	return bg, fill, fill:FindFirstChildOfClass("UIGradient")
+end
+
+local function drawHealthBar(bg, fill, gradient, minX, minY, height, fraction)
+	fraction = math.clamp(fraction, 0, 1)
+	local inset = math.min(3, height * 0.05)
+	bg.Position = UDim2.fromOffset(minX - 6, minY + inset)
+	bg.Size = UDim2.fromOffset(3, math.max(0, height - inset * 2))
+	fill.Size = UDim2.fromScale(1, fraction)
+	local color = Color3.fromRGB(220, 55, 55):Lerp(Color3.fromRGB(80, 220, 80), fraction)
+	local light = color:Lerp(WHITE, 0.22)
+	local dark = color:Lerp(Color3.new(0, 0, 0), 0.35)
+	if gradient.Color.Keypoints[1].Value ~= light then
+		gradient.Color = ColorSequence.new(light, dark)
+	end
+	bg.Visible = true
+	fill.Visible = fraction > 0
+end
+
 local espSlots = {}
 do
 	local overlay = Frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, espBody)
@@ -1039,14 +1072,7 @@ do
 		TextXAlignment = CENTER, Text = "", Visible = false, ZIndex = 6,
 	}, overlay, "Text")
 
-	espSlots.HealthBg = mk("Frame", {
-		Position = UDim2.fromOffset(6, 30), Size = UDim2.fromOffset(4, 220),
-		BackgroundColor3 = Color3.fromRGB(40, 40, 40), Visible = false, ZIndex = 5, Active = false,
-	}, overlay)
-	espSlots.HealthFill = mk("Frame", {
-		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(80, 220, 80),
-		Visible = false, ZIndex = 6, Active = false,
-	}, espSlots.HealthBg)
+	espSlots.HealthBg, espSlots.HealthFill, espSlots.HealthGradient = createHealthBar(overlay, 5)
 
 	espSlots.Distance = Text({
 		Position = UDim2.new(0, 0, 1, -18), Size = UDim2.new(1, 0, 0, 14),
@@ -1289,16 +1315,8 @@ do
 			label.Visible = true
 		end
 		if P.health then
-			local bg, fill = espSlots.HealthBg, espSlots.HealthFill
 			-- Fixed sample health for visual testing, not a live player overlay.
-			local fraction = 0.75
-			bg.Position = UDim2.fromOffset(minX-7, minY)
-			bg.Size = UDim2.fromOffset(4, h)
-			fill.AnchorPoint = Vector2.new(0,1)
-			fill.Position = UDim2.fromScale(0,1)
-			fill.Size = UDim2.fromScale(1,fraction)
-			fill.BackgroundColor3 = Color3.fromRGB(220,55,55):Lerp(Color3.fromRGB(80,220,80),fraction)
-			bg.Visible, fill.Visible = true, true
+			drawHealthBar(espSlots.HealthBg, espSlots.HealthFill, espSlots.HealthGradient, minX, minY, h, 0.75)
 		end
 		if P.distance then
 			local label = espSlots.Distance
@@ -1366,11 +1384,11 @@ do
 				Visible = false, ZIndex = 5,
 			}, group)
 		end
-		local healthBg = Frame({BackgroundColor3 = Color3.fromRGB(35,35,35), Visible = false, ZIndex = 3}, group)
-		local healthFill = Frame({AnchorPoint = Vector2.new(0,1), Position = UDim2.fromScale(0,1), ZIndex = 4}, healthBg)
+		local healthBg, healthFill, healthGradient = createHealthBar(group, 3)
 		local record = {
 			group = group, box = box, outline = outline, name = label(), distance = label(),
-			healthBg = healthBg, healthFill = healthFill, boxLines = {}, boneLines = {}, tracerLines = {},
+			healthBg = healthBg, healthFill = healthFill, healthGradient = healthGradient,
+			boxLines = {}, boneLines = {}, tracerLines = {},
 		}
 		records[player] = record
 		return record
@@ -1502,10 +1520,7 @@ do
 		record.healthBg.Visible = P.health
 		if P.health then
 			local fraction = math.clamp(hum.Health/math.max(hum.MaxHealth,1),0,1)
-			record.healthBg.Position = UDim2.fromOffset(minX-7,minY)
-			record.healthBg.Size = UDim2.fromOffset(4,h)
-			record.healthFill.Size = UDim2.fromScale(1,fraction)
-			record.healthFill.BackgroundColor3 = Color3.fromRGB(220,55,55):Lerp(Color3.fromRGB(80,220,80),fraction)
+			drawHealthBar(record.healthBg, record.healthFill, record.healthGradient, minX, minY, h, fraction)
 		end
 		if P.tracer then
 			local from = Vector2.new(size.X/2,0)
