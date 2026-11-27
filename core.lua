@@ -73,7 +73,6 @@ local Vextar = {
 		TriggerbotEnabled = function(on) end,
 		TriggerbotDelay = function(v) end,
 		NoRecoil = function(on)
-			if RunService:IsStudio() then
 				LP:SetAttribute("VextarTestNoRecoil", on == true)
 			end
 		end,
