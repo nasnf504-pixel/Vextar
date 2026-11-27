@@ -1951,4 +1951,13 @@ showTab(combat)
 Vextar.Window = window
 Vextar.EspPreview = espPreview
 Vextar.EspSlots = espSlots
+
+UIS.WindowFocusReleased:Connect(function()
+    for _, bind in pairs(Binds) do
+        if bind.mode == "Hold" and bind.active then
+            fireBind(bind, false)
+        end
+    end
+end)
+
 return Vextar
