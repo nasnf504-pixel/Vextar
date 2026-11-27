@@ -1,36 +1,15 @@
--- loader.lua — единая точка входа.
--- В экзекьюторе: loadstring(game:HttpGet(".../loader.lua"))()
+local URL = "https://raw.githubusercontent.com/nasnf504-pixel/Vextar/main/core.lua"
 
-local BASE = "https://raw.githubusercontent.com/nasnf504-pixel/Vextar/main/"
+local ok, source = pcall(game.HttpGet, game, URL)
 
-local function fetch(path)
-	local url = BASE .. path
-	local ok, src = pcall(game.HttpGet, game, url)
-	if not ok or not src or src == "" then
-		error("[Vextar] failed to fetch: " .. url)
-	end
-	return src
+if not ok or type(source) ~= "string" or source == "" then
+    error("[Vextar] failed to fetch core.lua: " .. tostring(source))
 end
 
-local function loadModule(path)
-	local fn, err = loadstring(fetch(path), "=" .. path)
-	if not fn then error("[Vextar] parse error in " .. path .. ": " .. tostring(err)) end
-	return fn()
+local chunk, err = loadstring(source, "=Vextar/core.lua")
+
+if not chunk then
+    error("[Vextar] parse error: " .. tostring(err))
 end
 
--- порядок важен: сначала state, потом UI, потом модули
-local State = loadModule("src/lib/state.lua")
-local Vextar = loadModule("src/lib/ui/core.lua")
-
-local Movement = loadModule("src/lib/ui/modules/movement.lua")
-Movement.init(Vextar, State)
-
--- сюда добавляешь новые модули по одной строке:
--- local Utility = loadModule("src/lib/ui/modules/utility.lua")
--- Utility.init(Vextar, State)
-
-Vextar.Modules = {
-	Movement = Movement,
-	-- Utility = Utility,
-}
-return Vextar
+return chunk()
