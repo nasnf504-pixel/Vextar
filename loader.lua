@@ -22,13 +22,8 @@ end
 local State = loadModule("src/lib/state.lua")
 local Vextar = loadModule("src/lib/ui/core.lua")
 
-local Movement = load("src/lib/ui/modules/movement.lua")
+local Movement = loadModule("src/lib/ui/modules/movement.lua")
 Movement.init(Vextar, State)
-
-local Esp = load("src/lib/ui/modules/esp.lua")
-Esp.init(Vextar, State)
-
-Vextar.Modules = { Movement = Movement, Esp = Esp }
 
 -- сюда добавляешь новые модули по одной строке:
 -- local Utility = loadModule("src/lib/ui/modules/utility.lua")
