@@ -1177,7 +1177,7 @@ task.spawn(function()
 end)
 LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
 
--- Shared Visual settings for avatar preview and live visible-player overlay.
+-- Shared Visual settings for avatar preview and live-player overlay.
 do
 	local P = {
 		enabled = false, boxes = false, skeleton = false, name = false,
@@ -1343,7 +1343,7 @@ do
 	local function updateTint()
 		viewport.ImageColor3 = P.chams and WHITE:Lerp(P.chamsColor, 1-P.transparency) or WHITE
 	end
-	-- Live renderer for visible characters.
+	-- Live renderer for characters.
 	local liveGui = mk("ScreenGui", {
 		Name = "VextarLiveOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
 		DisplayOrder = gui.DisplayOrder - 1, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -1354,9 +1354,6 @@ do
 		Active = false, ClipsDescendants = true,
 	}, liveGui)
 	local records = {}
-	local visibilityParams = RaycastParams.new()
-	visibilityParams.FilterType = Enum.RaycastFilterType.Exclude
-	visibilityParams.IgnoreWater = true
 
 	local function removeRecord(player)
 		local record = records[player]
@@ -1405,22 +1402,6 @@ do
 		return Vector2.new(p.X, p.Y)
 	end
 
-	local function visibleCharacter(camera, char, root, size)
-		-- Do not show information for a character fully obscured by geometry.
-		local origin = camera.CFrame.Position
-		local candidates = {root, char:FindFirstChild("Head"), char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")}
-		for _, part in pairs(candidates) do
-			if part and part:IsA("BasePart") then
-				local pos = projectLive(camera, part.Position)
-				if pos and pos.X >= 0 and pos.X <= size.X and pos.Y >= 0 and pos.Y <= size.Y then
-					local hit = workspace:Raycast(origin, part.Position - origin, visibilityParams)
-					if not hit or hit.Instance:IsDescendantOf(char) then return true end
-				end
-			end
-		end
-		return false
-	end
-
 	local function updateLiveHighlight(record, char)
 		if not P.chams then
 			if record.highlight then record.highlight:Destroy(); record.highlight = nil end
@@ -1430,7 +1411,7 @@ do
 			if record.highlight then record.highlight:Destroy() end
 			record.highlight = mk("Highlight", {
 				Name = "VextarSpectatorHighlight", Adornee = char,
-				DepthMode = Enum.HighlightDepthMode.Occluded, OutlineTransparency = 1,
+				DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, OutlineTransparency = 1,
 			}, char)
 		end
 		record.highlight.FillColor = P.chamsColor
@@ -1445,10 +1426,6 @@ do
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		local sameTeam = P.teamCheck and not LP.Neutral and not player.Neutral and LP.Team ~= nil and player.Team == LP.Team
 		if sameTeam or not char or not char.Parent or not hum or hum.Health <= 0 or not root or not root:IsA("BasePart") then
-			if record then hideRecord(record) end
-			return
-		end
-		if not visibleCharacter(camera, char, root, size) then
 			if record then hideRecord(record) end
 			return
 		end
@@ -1547,7 +1524,6 @@ do
 		local localChar = LP.Character
 		local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
 		if localRoot and not localRoot:IsA("BasePart") then localRoot = nil end
-		visibilityParams.FilterDescendantsInstances = localChar and {localChar,camera} or {camera}
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player ~= LP then drawLivePlayer(player,camera,size,localRoot) end
 		end
