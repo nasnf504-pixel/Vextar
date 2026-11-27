@@ -1365,8 +1365,11 @@ do
 		Active = false, ClipsDescendants = true,
 	}, liveGui)
 	local records = {}
+	local errorTimes = {}
+	local nextRecordId = 0
 
 	local function removeRecord(player)
+		errorTimes[player] = nil
 		local record = records[player]
 		if not record then return end
 		if record.highlight then record.highlight:Destroy() end
@@ -1376,12 +1379,14 @@ do
 
 	local function clearLive()
 		for player in pairs(records) do removeRecord(player) end
+		table.clear(errorTimes)
 		liveGui.Enabled = false
 	end
 
 	local function newRecord(player)
+		nextRecordId += 1
 		local group = Frame({
-			Name = tostring(player.UserId), Size = UDim2.fromScale(1, 1),
+			Name = "ESP_" .. tostring(nextRecordId), Size = UDim2.fromScale(1, 1),
 			BackgroundTransparency = 1, Active = false, Visible = false,
 		}, liveLayer)
 		local box = Frame({BackgroundTransparency = 1, Visible = false, ZIndex = 2}, group)
@@ -1430,36 +1435,113 @@ do
 		record.highlight.Enabled = true
 	end
 
-	local function drawLivePlayer(player, camera, size, localRoot)
-		local record = records[player]
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		local sameTeam = P.teamCheck and not LP.Neutral and not player.Neutral and LP.Team ~= nil and player.Team == LP.Team
-		if sameTeam or not char or not char.Parent or not hum or hum.Health <= 0 or not root or not root:IsA("BasePart") then
-			if record then hideRecord(record) end
-			return
+	-- Use body parts rather than tools/accessories when computing the rig bounds.
+	local bodyNames = { HumanoidRootPart = true }
+	for _, links in ipairs({r6, r15}) do
+		for _, pair in ipairs(links) do
+			bodyNames[pair[1]], bodyNames[pair[2]] = true, true
 		end
-		local cf, extents = char:GetBoundingBox()
-		local half = extents / 2
-		local points = {}
-		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-		for i, sign in ipairs(signs) do
-			local point = projectLive(camera, cf:PointToWorldSpace(Vector3.new(half.X*sign[1],half.Y*sign[2],half.Z*sign[3])))
-			if not point then
-				if record then hideRecord(record) end
-				return
+	end
+	local function getRigRoot(char)
+		if not char then return nil end
+		for _, name in ipairs({"HumanoidRootPart", "UpperTorso", "Torso", "Head"}) do
+			local part = char:FindFirstChild(name)
+			if part and part:IsA("BasePart") then return part end
+		end
+		return char.PrimaryPart or char:FindFirstChildWhichIsA("BasePart")
+	end
+
+	local function rigBounds(char, root)
+		local basis = root.CFrame
+		local lo = Vector3.new(math.huge, math.huge, math.huge)
+		local hi = -lo
+		local count = 0
+		local function include(part)
+			local cf = basis:ToObjectSpace(part.CFrame)
+			local half = part.Size * 0.5
+			for _, sign in ipairs(signs) do
+				local v = cf:PointToWorldSpace(Vector3.new(half.X*sign[1], half.Y*sign[2], half.Z*sign[3]))
+				lo = Vector3.new(math.min(lo.X,v.X), math.min(lo.Y,v.Y), math.min(lo.Z,v.Z))
+				hi = Vector3.new(math.max(hi.X,v.X), math.max(hi.Y,v.Y), math.max(hi.Z,v.Z))
 			end
-			points[i] = point
-			minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
-			maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+			count += 1
 		end
-		local w, h = maxX-minX, maxY-minY
-		if w <= 0 or h <= 0 or maxX < 0 or minX > size.X or maxY < 0 or minY > size.Y then
+		for _, part in ipairs(char:GetChildren()) do
+			if part:IsA("BasePart") and bodyNames[part.Name] then include(part) end
+		end
+		if count <= 1 then
+			return char:GetBoundingBox()
+		end
+		return basis * CFrame.new((lo+hi)*0.5), hi-lo
+	end
+
+	local function isSameTeam(player, char)
+		if not P.teamCheck or LP.Neutral or not LP.Team then return false end
+		if player then return not player.Neutral and player.Team == LP.Team end
+		local team = char:GetAttribute("Team")
+		return team ~= nil and tostring(team) == tostring(LP.Team)
+	end
+
+	-- Clip edges that cross the near plane instead of discarding the whole rig.
+	local function projectBounds(camera, cf, extents, size)
+		local half = extents * 0.5
+		local corners, depths, points, edges = {}, {}, {}, {}
+		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+		local near = 0.06
+		local function add(p)
+			if not p then return end
+			minX, minY = math.min(minX,p.X), math.min(minY,p.Y)
+			maxX, maxY = math.max(maxX,p.X), math.max(maxY,p.Y)
+		end
+		local clipped = false
+		for i, sign in ipairs(signs) do
+			local world = cf:PointToWorldSpace(Vector3.new(half.X*sign[1],half.Y*sign[2],half.Z*sign[3]))
+			corners[i] = world
+			depths[i] = -camera.CFrame:PointToObjectSpace(world).Z
+			if depths[i] >= near then
+				points[i] = projectLive(camera,world)
+				add(points[i])
+			else
+				clipped = true
+			end
+		end
+		for i, edge in ipairs(boxEdges) do
+			local a,b = edge[1],edge[2]
+			local pa,pb = points[a],points[b]
+			local da,db = depths[a],depths[b]
+			if (da >= near) ~= (db >= near) then
+				local t = (near-da)/(db-da)
+				local p = projectLive(camera,corners[a]:Lerp(corners[b],t))
+				if da < near then pa = p else pb = p end
+				add(p)
+			end
+			if pa and pb then edges[i] = {pa,pb} end
+		end
+		if maxX <= minX or maxY <= minY or maxX < 0 or minX > size.X or maxY < 0 or minY > size.Y then return nil end
+		if clipped then
+			minX, maxX = math.clamp(minX,0,size.X), math.clamp(maxX,0,size.X)
+			minY, maxY = math.clamp(minY,0,size.Y), math.clamp(maxY,0,size.Y)
+		end
+		if maxX <= minX or maxY <= minY then return nil end
+		return minX,minY,maxX,maxY,edges
+	end
+
+	local function drawLivePlayer(key, char, player, camera, size, localRoot)
+		local record = records[key]
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = getRigRoot(char)
+		if not char or not char.Parent or not hum or hum.Health <= 0 or char:GetAttribute("Alive") == false or not root or isSameTeam(player,char) then
 			if record then hideRecord(record) end
 			return
 		end
-		record = record or newRecord(player)
+		local cf, extents = rigBounds(char,root)
+		local minX,minY,maxX,maxY,edges = projectBounds(camera,cf,extents,size)
+		if not minX then
+			if record then hideRecord(record) end
+			return
+		end
+		local w,h = maxX-minX,maxY-minY
+		record = record or newRecord(key)
 		record.group.Visible = true
 		record.box.Visible = false
 		hideLines(record.boxLines)
@@ -1468,8 +1550,8 @@ do
 		local middle = (minX+maxX)/2
 		if P.boxes then
 			if P.style == "3D" then
-				for i, edge in ipairs(boxEdges) do
-					drawLine(record.boxLines,i,points[edge[1]],points[edge[2]],P.boxColor,2,record.group)
+				for i, edge in pairs(edges) do
+					drawLine(record.boxLines,i,edge[1],edge[2],P.boxColor,2,record.group)
 				end
 			elseif P.style == "Corner" then
 				local corners = {{minX,minY,1,1},{maxX,minY,-1,1},{minX,maxY,1,-1},{maxX,maxY,-1,-1}}
@@ -1502,7 +1584,7 @@ do
 			label.Position = UDim2.fromOffset(middle-100,y)
 			label.Size = UDim2.fromOffset(200,labelH)
 		end
-		updateLabel(record.name,P.name,player.Name,minY-labelH-2)
+		updateLabel(record.name,P.name,player and player.Name or char.Name,minY-labelH-2)
 		local origin = localRoot and localRoot.Position or camera.CFrame.Position
 		updateLabel(record.distance,P.distance,string.format("%d studs",math.floor((root.Position-origin).Magnitude+0.5)),maxY+2)
 		record.healthBg.Visible = P.health
@@ -1533,10 +1615,39 @@ do
 		local size = liveLayer.AbsoluteSize
 		if size.X < 2 or size.Y < 2 then return end
 		local localChar = LP.Character
-		local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
-		if localRoot and not localRoot:IsA("BasePart") then localRoot = nil end
+		local localRoot = getRigRoot(localChar)
+		local seen, playerModels = {}, {}
+		local function drawOne(key,char,player)
+			seen[key] = true
+			local ok,err = pcall(drawLivePlayer,key,char,player,camera,size,localRoot)
+			if not ok then
+				local record = records[key]
+				if record then hideRecord(record) end
+				local now = os.clock()
+				if not errorTimes[key] or now-errorTimes[key] >= 5 then
+					errorTimes[key] = now
+					warn("[Vextar/ESP] " .. key.Name .. ": " .. tostring(err))
+				end
+			end
+		end
 		for _, player in ipairs(Players:GetPlayers()) do
-			if player ~= LP then drawLivePlayer(player,camera,size,localRoot) end
+			local char = player.Character
+			if char then playerModels[char] = true end
+			if player ~= LP then drawOne(player,char,player) end
+		end
+		local rigs = workspace:FindFirstChild("BotRigs")
+		if rigs then
+			for _, model in ipairs(rigs:GetChildren()) do
+				if model:IsA("Model") and not playerModels[model] then
+					drawOne(model,model,nil)
+				end
+			end
+		end
+		for key in pairs(records) do
+			if not seen[key] then removeRecord(key) end
+		end
+		for key in pairs(errorTimes) do
+			if not seen[key] then errorTimes[key] = nil end
 		end
 	end
 
