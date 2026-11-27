@@ -1151,11 +1151,11 @@ task.spawn(function()
 end)
 LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
 
--- Preview-only renderer: all geometry belongs to the avatar clone in WorldModel.
+-- Shared Visual settings for avatar preview and authorized live spectator overlay.
 do
 	local P = {
 		enabled = false, boxes = false, skeleton = false, name = false,
-		health = false, distance = false, chams = false, tracer = false,
+		health = false, distance = false, chams = false, tracer = false, teamCheck = false,
 		style = "2D", tracerFrom = "Top", transparency = 0, textSize = 8,
 		boxColor = WHITE, skeletonColor = WHITE, textColor = WHITE,
 		chamsColor = Color3.fromRGB(255, 60, 60),
@@ -1186,7 +1186,7 @@ do
 	local function hideLines(pool)
 		for _, line in pairs(pool) do line.Visible = false end
 	end
-	local function drawLine(pool, index, a, b, color, z)
+	local function drawLine(pool, index, a, b, color, z, parent)
 		if not a or not b then return end
 		local d = b - a
 		if d.Magnitude < 0.1 then return end
@@ -1195,7 +1195,7 @@ do
 			line = Frame({
 				AnchorPoint = Vector2.new(0.5, 0.5), Active = false,
 				BackgroundColor3 = color, ZIndex = z or 6,
-			}, overlay)
+			}, parent or overlay)
 			pool[index] = line
 		end
 		local middle = (a + b) / 2
@@ -1325,17 +1325,241 @@ do
 	local function updateTint()
 		viewport.ImageColor3 = P.chams and WHITE:Lerp(P.chamsColor, 1-P.transparency) or WHITE
 	end
+	-- Live renderer for Studio / a developer-authorized spectator session.
+	local liveGui = mk("ScreenGui", {
+		Name = "VextarLiveOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = gui.DisplayOrder - 1, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Enabled = false,
+	}, gui.Parent)
+	local liveLayer = Frame({
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Active = false, ClipsDescendants = true,
+	}, liveGui)
+	local records = {}
+	local visibilityParams = RaycastParams.new()
+	visibilityParams.FilterType = Enum.RaycastFilterType.Exclude
+	visibilityParams.IgnoreWater = true
+
+	local function authorized()
+		return RunService:IsStudio() or LP:GetAttribute("VextarSpectator") == true
+	end
+
+	local function removeRecord(player)
+		local record = records[player]
+		if not record then return end
+		if record.highlight then record.highlight:Destroy() end
+		record.group:Destroy()
+		records[player] = nil
+	end
+
+	local function clearLive()
+		for player in pairs(records) do removeRecord(player) end
+		liveGui.Enabled = false
+	end
+
+	local function newRecord(player)
+		local group = Frame({
+			Name = tostring(player.UserId), Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1, Active = false, Visible = false,
+		}, liveLayer)
+		local box = Frame({BackgroundTransparency = 1, Visible = false, ZIndex = 2}, group)
+		local outline = Stroke(box, P.boxColor, 1)
+		local function label()
+			return Text({
+				Text = "", TextXAlignment = CENTER, TextStrokeTransparency = 0.4,
+				Visible = false, ZIndex = 5,
+			}, group)
+		end
+		local healthBg = Frame({BackgroundColor3 = Color3.fromRGB(35,35,35), Visible = false, ZIndex = 3}, group)
+		local healthFill = Frame({AnchorPoint = Vector2.new(0,1), Position = UDim2.fromScale(0,1), ZIndex = 4}, healthBg)
+		local record = {
+			group = group, box = box, outline = outline, name = label(), distance = label(),
+			healthBg = healthBg, healthFill = healthFill, boxLines = {}, boneLines = {}, tracerLines = {},
+		}
+		records[player] = record
+		return record
+	end
+
+	local function hideRecord(record)
+		record.group.Visible = false
+		if record.highlight then record.highlight.Enabled = false end
+	end
+
+	local function projectLive(camera, point)
+		local p = camera:WorldToViewportPoint(point)
+		if p.Z <= 0.05 then return nil end
+		return Vector2.new(p.X, p.Y)
+	end
+
+	local function visibleCharacter(camera, char, root, size)
+		-- Do not show information for a character fully obscured by geometry.
+		local origin = camera.CFrame.Position
+		local candidates = {root, char:FindFirstChild("Head"), char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")}
+		for _, part in pairs(candidates) do
+			if part:IsA("BasePart") then
+				local pos = projectLive(camera, part.Position)
+				if pos and pos.X >= 0 and pos.X <= size.X and pos.Y >= 0 and pos.Y <= size.Y then
+					local hit = workspace:Raycast(origin, part.Position - origin, visibilityParams)
+					if not hit or hit.Instance:IsDescendantOf(char) then return true end
+				end
+			end
+		end
+		return false
+	end
+
+	local function updateLiveHighlight(record, char)
+		if not P.chams then
+			if record.highlight then record.highlight:Destroy(); record.highlight = nil end
+			return
+		end
+		if not record.highlight or record.highlight.Adornee ~= char or not record.highlight.Parent then
+			if record.highlight then record.highlight:Destroy() end
+			record.highlight = mk("Highlight", {
+				Name = "VextarSpectatorHighlight", Adornee = char,
+				DepthMode = Enum.HighlightDepthMode.Occluded, OutlineTransparency = 1,
+			}, char)
+		end
+		record.highlight.FillColor = P.chamsColor
+		record.highlight.FillTransparency = P.transparency
+		record.highlight.Enabled = true
+	end
+
+	local function drawLivePlayer(player, camera, size, localRoot)
+		local record = records[player]
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local sameTeam = P.teamCheck and not LP.Neutral and not player.Neutral and LP.Team ~= nil and player.Team == LP.Team
+		if sameTeam or not char or not char.Parent or not hum or hum.Health <= 0 or not root or not root:IsA("BasePart") then
+			if record then hideRecord(record) end
+			return
+		end
+		if not visibleCharacter(camera, char, root, size) then
+			if record then hideRecord(record) end
+			return
+		end
+		local cf, extents = char:GetBoundingBox()
+		local half = extents / 2
+		local points = {}
+		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+		for i, sign in ipairs(signs) do
+			local point = projectLive(camera, cf:PointToWorldSpace(Vector3.new(half.X*sign[1],half.Y*sign[2],half.Z*sign[3])))
+			if not point then
+				if record then hideRecord(record) end
+				return
+			end
+			points[i] = point
+			minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
+			maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+		end
+		local w, h = maxX-minX, maxY-minY
+		if w <= 0 or h <= 0 or maxX < 0 or minX > size.X or maxY < 0 or minY > size.Y then
+			if record then hideRecord(record) end
+			return
+		end
+		record = record or newRecord(player)
+		record.group.Visible = true
+		record.box.Visible = false
+		hideLines(record.boxLines)
+		hideLines(record.boneLines)
+		hideLines(record.tracerLines)
+		local middle = (minX+maxX)/2
+		if P.boxes then
+			if P.style == "3D" then
+				for i, edge in ipairs(boxEdges) do
+					drawLine(record.boxLines,i,points[edge[1]],points[edge[2]],P.boxColor,2,record.group)
+				end
+			elseif P.style == "Corner" then
+				local corners = {{minX,minY,1,1},{maxX,minY,-1,1},{minX,maxY,1,-1},{maxX,maxY,-1,-1}}
+				for i,c in ipairs(corners) do
+					local a = Vector2.new(c[1],c[2])
+					drawLine(record.boxLines,i*2-1,a,a+Vector2.new(w*0.25*c[3],0),P.boxColor,2,record.group)
+					drawLine(record.boxLines,i*2,a,a+Vector2.new(0,h*0.25*c[4]),P.boxColor,2,record.group)
+				end
+			else
+				record.box.Position = UDim2.fromOffset(minX,minY)
+				record.box.Size = UDim2.fromOffset(w,h)
+				record.outline.Color = P.boxColor
+				record.box.Visible = true
+			end
+		end
+		if P.skeleton then
+			local links = char:FindFirstChild("UpperTorso") and r15 or r6
+			for i,pair in ipairs(links) do
+				local a,b = char:FindFirstChild(pair[1]),char:FindFirstChild(pair[2])
+				if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+					drawLine(record.boneLines,i,projectLive(camera,a.Position),projectLive(camera,b.Position),P.skeletonColor,4,record.group)
+				end
+			end
+		end
+		local labelH = P.textSize+4
+		local function updateLabel(label, shown, value, y)
+			label.Visible = shown
+			if not shown then return end
+			label.Text, label.TextSize, label.TextColor3 = value,P.textSize,P.textColor
+			label.Position = UDim2.fromOffset(middle-100,y)
+			label.Size = UDim2.fromOffset(200,labelH)
+		end
+		updateLabel(record.name,P.name,player.Name,minY-labelH-2)
+		local origin = localRoot and localRoot.Position or camera.CFrame.Position
+		updateLabel(record.distance,P.distance,string.format("%d studs",math.floor((root.Position-origin).Magnitude+0.5)),maxY+2)
+		record.healthBg.Visible = P.health
+		if P.health then
+			local fraction = math.clamp(hum.Health/math.max(hum.MaxHealth,1),0,1)
+			record.healthBg.Position = UDim2.fromOffset(minX-7,minY)
+			record.healthBg.Size = UDim2.fromOffset(4,h)
+			record.healthFill.Size = UDim2.fromScale(1,fraction)
+			record.healthFill.BackgroundColor3 = Color3.fromRGB(220,55,55):Lerp(Color3.fromRGB(80,220,80),fraction)
+		end
+		if P.tracer then
+			local from = Vector2.new(size.X/2,0)
+			if P.tracerFrom == "Center" then from = size/2
+			elseif P.tracerFrom == "Mouse" then from = UIS:GetMouseLocation()-liveLayer.AbsolutePosition end
+			drawLine(record.tracerLines,1,from,Vector2.new(middle,maxY),P.boxColor,1,record.group)
+		end
+		updateLiveHighlight(record,char)
+	end
+
+	local function drawLive()
+		if not P.enabled or not authorized() then
+			if liveGui.Enabled or next(records) then clearLive() end
+			return
+		end
+		local camera = workspace.CurrentCamera
+		if not camera then
+			for _, record in pairs(records) do hideRecord(record) end
+			return
+		end
+		liveGui.Enabled = true
+		local size = liveLayer.AbsoluteSize
+		if size.X < 2 or size.Y < 2 then return end
+		local localChar = LP.Character
+		local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
+		if localRoot and not localRoot:IsA("BasePart") then localRoot = nil end
+		visibilityParams.FilterDescendantsInstances = localChar and {localChar,camera} or {camera}
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LP then drawLivePlayer(player,camera,size,localRoot) end
+		end
+	end
+
+	local playerRemovingConnection = Players.PlayerRemoving:Connect(removeRecord)
+	local permissionConnection = LP:GetAttributeChangedSignal("VextarSpectator"):Connect(function()
+		if not authorized() then clearLive() end
+	end)
+	local liveConnection = RunService.RenderStepped:Connect(drawLive)
+
 	local callbacks = Vextar.Callbacks
 	callbacks.ESPEnabled = function(on)
 		P.enabled = on == true
 		updateVisibility()
-		if P.enabled then drawPreview() else clearOverlay() end
+		if P.enabled then drawPreview() else clearOverlay(); clearLive() end
 	end
 	callbacks.ESPBoxes = function(on) P.boxes = on end
 	callbacks.ESPSkeleton = function(on) P.skeleton = on end
 	callbacks.ESPName = function(on) P.name = on end
 	callbacks.ESPHealth = function(on) P.health = on end
 	callbacks.ESPDistance = function(on) P.distance = on end
+	callbacks.ESPTeamCheck = function(on) P.teamCheck = on == true end
 	callbacks.ESPBoxStyle = function(v) P.style = v or "2D" end
 	callbacks.ESPBoxColor = function(v) P.boxColor = v end
 	callbacks.ESPSkeletonColor = function(v) P.skeletonColor = v end
@@ -1351,6 +1575,11 @@ do
 	gui.Destroying:Connect(function()
 		frameConnection:Disconnect()
 		visibilityConnection:Disconnect()
+		liveConnection:Disconnect()
+		playerRemovingConnection:Disconnect()
+		permissionConnection:Disconnect()
+		clearLive()
+		liveGui:Destroy()
 	end)
 end
 
