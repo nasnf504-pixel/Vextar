@@ -74,7 +74,6 @@ local Vextar = {
 		TriggerbotDelay = function(v) end,
 		NoRecoil = function(on) end,
 		NoSpread = function(on) end,
-		Wallbang = function(on) end,
 		RapidFire = function(on) end,
 		FireRate = function(v) end,
 		FastReload = function(on) end,
@@ -143,15 +142,18 @@ function Theme.SetColor(key, color)
 	if T[key] then T[key] = color
 	elseif C[key] then C[key] = color
 	end
-	for _, e in ipairs(Theme.entries[key] or {}) do
-		if e.kind == "text" and e.obj.Parent then
-			e.obj.TextColor3 = color
-		elseif e.kind == "stroke" and e.obj.Parent then
-			e.obj.Color = color
-		elseif e.kind == "bg" and e.obj.Parent then
-			e.obj.BackgroundColor3 = color
+	local entries = Theme.entries[key] or {}
+	local write = 1
+	for _, e in ipairs(entries) do
+		if e.obj.Parent then
+			entries[write] = e
+			write = write + 1
+			if e.kind == "text" then e.obj.TextColor3 = color
+			elseif e.kind == "stroke" then e.obj.Color = color
+			elseif e.kind == "bg" then e.obj.BackgroundColor3 = color end
 		end
 	end
+	for i = #entries, write, -1 do entries[i] = nil end
 	for _, g in ipairs(Theme.gradients or {}) do
 		if g.key1 == key or g.key2 == key then
 			local c0 = currentColor(g.key1) or Color3.new()
@@ -315,23 +317,25 @@ local function Input(parent, props, placeholder, default)
 	return tb, base
 end
 
-local function makeDraggable(handle, target, onDrag)
-	local dragging, startMouse, startPos = false, nil, nil
+local dragState = {}
+local function bindDrag(handle, begin, move, initialMove)
 	handle.InputBegan:Connect(function(i)
-		if isPress(i) then
-			dragging = true
-			startMouse = i.Position
-			startPos = target.Position
-		end
+		if not isPress(i) or dragState.input then return end
+		dragState.input, dragState.move = i, move
+		if begin then begin(i) end
+		if initialMove then move(i) end
 	end)
-	UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
-	UIS.InputChanged:Connect(function(i)
-		if dragging and isMove(i) then
-			local d = i.Position - startMouse
-			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-			if onDrag then onDrag() end
-		end
-	end)
+end
+local function makeDraggable(handle, target, onDrag)
+	local startMouse, startPos
+	bindDrag(handle, function(i)
+		startMouse, startPos = i.Position, target.Position
+	end, function(i)
+		if not target.Parent then return end
+		local d = i.Position - startMouse
+		target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		if onDrag then onDrag() end
+	end, false)
 end
 
 local gui = Instance.new("ScreenGui")
@@ -344,6 +348,26 @@ if not pcall(function() gui.Parent = game:GetService("CoreGui") end) or not gui.
 	gui.Parent = LP:WaitForChild("PlayerGui")
 end
 Vextar.Gui = gui
+local function clearDrag()
+	dragState.input, dragState.move = nil, nil
+end
+local dragChanged = UIS.InputChanged:Connect(function(i)
+	local active = dragState.input
+	if not active or not dragState.move then return end
+	if (active.UserInputType == Enum.UserInputType.Touch and i == active)
+		or (active.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement) then
+		dragState.move(i)
+	end
+end)
+local dragEnded = UIS.InputEnded:Connect(function(i)
+	local active = dragState.input
+	if active and (active == i or (active.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then clearDrag() end
+end)
+local dragFocus = UIS.WindowFocusReleased:Connect(clearDrag)
+gui.Destroying:Connect(function()
+	clearDrag()
+	dragChanged:Disconnect(); dragEnded:Disconnect(); dragFocus:Disconnect()
+end)
 
 --// ============================================================
 --// Binds — определяем ДО Elements, чтобы E:Keybind мог использовать
@@ -535,14 +559,12 @@ function Elements(container, path)
 			end
 		end
 
-		local dragging = false
 		local function fromX(x)
 			local a, w = bar.AbsolutePosition.X, bar.AbsoluteSize.X
+			if w <= 0 then return end
 			set(min + (max - min) * math.clamp((x - a) / w, 0, 1), true)
 		end
-		bar.InputBegan:Connect(function(i) if isPress(i) then dragging = true; fromX(i.Position.X) end end)
-		UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
-		UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then fromX(i.Position.X) end end)
+		bindDrag(bar, nil, function(i) fromX(i.Position.X) end, true)
 
 		local obj = {}
 		function obj:Get() return value end
@@ -812,7 +834,7 @@ mk("UIGradient", {
 
 local titleBar = Frame({ Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1 }, window)
 local titleLbl = Text({ Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -10, 1, -2), Text = "Vextar" }, titleBar, "Text")
-makeDraggable(titleBar, window, function() Vextar._syncEspPreview() end)
+makeDraggable(titleBar, window)
 
 local body = GFrame({ Position = UDim2.fromOffset(6, 24), Size = UDim2.new(1, -12, 1, -30) }, window, C.BodyTop, C.BodyBot, 90, "BodyTop", "BodyBot")
 Round(body, 3)
@@ -953,21 +975,24 @@ local function fireBind(bind, down)
 	end
 end
 
-UIS.InputBegan:Connect(function(i, gp)
+local bindBeganConnection = UIS.InputBegan:Connect(function(i, gp)
 	if gp or Vextar.Listening or UIS:GetFocusedTextBox() then return end
 	for _, bind in pairs(Binds) do
 		if isInputMatch(bind, i) then fireBind(bind, true) end
 	end
 end)
-UIS.InputEnded:Connect(function(i)
+local bindEndedConnection = UIS.InputEnded:Connect(function(i)
 	for _, bind in pairs(Binds) do
 		if isInputMatch(bind, i) then fireBind(bind, false) end
 	end
 end)
-UIS.WindowFocusReleased:Connect(function()
+local bindFocusConnection = UIS.WindowFocusReleased:Connect(function()
 	for _, bind in pairs(Binds) do
 		if bind.mode == "Hold" then resetBind(bind) else bind.pressed = false end
 	end
+end)
+gui.Destroying:Connect(function()
+	bindBeganConnection:Disconnect(); bindEndedConnection:Disconnect(); bindFocusConnection:Disconnect()
 end)
 
 function Vextar.SetBind(name, key, cb, mode)
@@ -1129,6 +1154,7 @@ end
 Vextar._syncEspPreview()
 
 local espModel = nil
+local espIdleTrack, previewDestroyed = nil, false
 
 local function getEspSourceModel()
 	local char = LP.Character
@@ -1165,16 +1191,20 @@ local function playEspIdle(model)
 	end)
 	if ok and track then
 		track.Looped = true
-		track:Play()
+		espIdleTrack = track
+		track:Play(0, 1, espPreview.Visible and 1 or 0)
 	end
 end
 
 local function refreshEspModel()
+	if previewDestroyed then return end
+	if espIdleTrack then espIdleTrack:Stop(); espIdleTrack = nil end
 	if espModel then
 		espModel:Destroy()
 		espModel = nil
 	end
 	local model = getEspSourceModel()
+	if previewDestroyed then if model then model:Destroy() end; return end
 	if not model then
 		warn("[Vextar] esp: model unavailable")
 		return
@@ -1210,7 +1240,15 @@ task.spawn(function()
 	if not LP.Character then LP.CharacterAdded:Wait() end
 	refreshEspModel()
 end)
-LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
+local appearanceConnection = LP.CharacterAppearanceLoaded:Connect(refreshEspModel)
+local previewAnimationConnection = espPreview:GetPropertyChangedSignal("Visible"):Connect(function()
+	if espIdleTrack then espIdleTrack:AdjustSpeed(espPreview.Visible and 1 or 0) end
+end)
+gui.Destroying:Connect(function()
+	previewDestroyed = true
+	appearanceConnection:Disconnect(); previewAnimationConnection:Disconnect()
+	if espIdleTrack then espIdleTrack:Stop(); espIdleTrack = nil end
+end)
 
 -- Shared Visual settings for avatar preview and live-player overlay.
 do
@@ -1700,10 +1738,20 @@ do
 	callbacks.ESPChamsTransparency = function(v) P.transparency = math.clamp(v,0,1); updateTint() end
 	callbacks.ESPTracerEnabled = function(on) P.tracer = on end
 	callbacks.ESPTracerFrom = function(v) P.tracerFrom = v or "Top" end
-	local frameConnection = RunService.RenderStepped:Connect(drawPreview)
+	local frameConnection
+	local function syncPreviewConnection()
+		if espPreview.Visible then
+			if not frameConnection then frameConnection = RunService.RenderStepped:Connect(drawPreview) end
+		else
+			if frameConnection then frameConnection:Disconnect(); frameConnection = nil end
+		end
+	end
+	local previewConnection = espPreview:GetPropertyChangedSignal("Visible"):Connect(syncPreviewConnection)
+	syncPreviewConnection()
 	local visibilityConnection = window:GetPropertyChangedSignal("Visible"):Connect(updateVisibility)
 	gui.Destroying:Connect(function()
-		frameConnection:Disconnect()
+		if frameConnection then frameConnection:Disconnect(); frameConnection = nil end
+		previewConnection:Disconnect()
 		visibilityConnection:Disconnect()
 		liveConnection:Disconnect()
 		playerRemovingConnection:Disconnect()
@@ -1912,6 +1960,7 @@ do
 		local valLbl = Text({ Position = UDim2.fromOffset(210, y), Size = UDim2.fromOffset(24, 14), TextXAlignment = RIGHT, ZIndex = 51 }, frame, "Dim")
 		local function setFromX(x)
 			local a, w = bar.AbsolutePosition.X, bar.AbsoluteSize.X
+			if w <= 0 then return end
 			local v = math.clamp((x - a) / w, 0, 1)
 			current[key] = v
 			fill.Size = UDim2.fromScale(v, 1)
@@ -1925,10 +1974,7 @@ do
 				math.floor(current.g * 255 + 0.5),
 				math.floor(current.b * 255 + 0.5))
 		end
-		local dragging = false
-		bar.InputBegan:Connect(function(i) if isPress(i) then dragging = true; setFromX(i.Position.X) end end)
-		UIS.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
-		UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then setFromX(i.Position.X) end end)
+		bindDrag(bar, nil, function(i) setFromX(i.Position.X) end, true)
 		return { fill = fill, val = valLbl, setFromX = setFromX, bar = bar }
 	end
 
@@ -2119,7 +2165,6 @@ do
 	local weapon = Section(L, "Weapon")
 	weapon:Toggle("No Recoil", false, function(on) Vextar.Callbacks.NoRecoil(on) end)
 	weapon:Toggle("No Spread", false, function(on) Vextar.Callbacks.NoSpread(on) end)
-	weapon:Toggle("Wallbang (Experimental)", false, function(on) Vextar.Callbacks.Wallbang(on) end)
 	weapon:Toggle("Rapid Fire", false, function(on) Vextar.Callbacks.RapidFire(on) end)
 	weapon:Slider("Fire Rate", { Min = 1, Max = 5, Default = 1, Decimals = 1, Suffix = "x" }, function(v) Vextar.Callbacks.FireRate(v) end)
 	weapon:Toggle("Fast Reload", false, function(on) Vextar.Callbacks.FastReload(on) end)
@@ -2279,40 +2324,74 @@ do
 		prioBtn.TextColor3 = PRIO_COLORS[pr]
 	end
 
+	local rows = {}
+	local function removeRow(p)
+		local record = rows[p]
+		if not record then return end
+		rows[p] = nil
+		-- The team label is the only theme-registered object in this row.
+		local entries = Theme.entries.Text or {}
+		for i = #entries, 1, -1 do
+			if entries[i].obj == record.team then table.remove(entries, i); break end
+		end
+		record.row:Destroy()
+	end
+	local function getRow(p)
+		if rows[p] then return rows[p] end
+		local row = Button({ Size = UDim2.new(1, 0, 0, 18) }, rowsHolder)
+		local name = Text({ Size = UDim2.new(1 / 3, 0, 1, 0), Text = p.Name, TextXAlignment = CENTER }, row)
+		local team = Text({ Position = UDim2.new(1 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), TextXAlignment = CENTER }, row, "Text")
+		local priority = Text({ Position = UDim2.new(2 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), TextXAlignment = CENTER }, row)
+		local record = { row = row, name = name, team = team, priority = priority, lowerName = p.Name:lower() }
+		rows[p] = record
+		row.MouseEnter:Connect(function()
+			if p ~= selectedPlayer then row.BackgroundColor3 = WHITE; row.BackgroundTransparency = 0.95 end
+		end)
+		row.MouseLeave:Connect(function()
+			if p ~= selectedPlayer then row.BackgroundTransparency = 1 end
+		end)
+		row.MouseButton1Click:Connect(function()
+			selectedPlayer = p
+			updateInfo()
+			refresh()
+		end)
+		return record
+	end
+	local listDestroyed = false
 	function refresh()
-		for _, c in ipairs(rowsHolder:GetChildren()) do
-			if c:IsA("TextButton") then c:Destroy() end
-		end
+		if listDestroyed then return end
+		local query = filter:lower()
+		local seen = {}
 		for i, p in ipairs(Players:GetPlayers()) do
-			if filter == "" or p.Name:lower():find(filter:lower(), 1, true) then
-				local pr = priorities[p.Name] or "Neutral"
-				local row = Button({ Size = UDim2.new(1, 0, 0, 18), LayoutOrder = i }, rowsHolder)
-				if p == selectedPlayer then row.BackgroundTransparency = 0.85; row.BackgroundColor3 = T.Accent end
-				row.MouseEnter:Connect(function()
-					if p ~= selectedPlayer then row.BackgroundColor3 = WHITE; row.BackgroundTransparency = 0.95 end
-				end)
-				row.MouseLeave:Connect(function()
-					if p ~= selectedPlayer then row.BackgroundTransparency = 1 end
-				end)
-				Text({ Size = UDim2.new(1 / 3, 0, 1, 0), Text = p.Name, TextXAlignment = CENTER, TextColor3 = PRIO_COLORS[pr] }, row)
-				Text({ Position = UDim2.new(1 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), Text = p.Team and p.Team.Name or "None", TextXAlignment = CENTER }, row, "Text")
-				Text({ Position = UDim2.new(2 / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), Text = pr, TextXAlignment = CENTER, TextColor3 = PRIO_COLORS[pr] }, row)
-				row.MouseButton1Click:Connect(function()
-					selectedPlayer = p
-					updateInfo()
-					refresh()
-				end)
-			end
+			seen[p] = true
+			local record = getRow(p)
+			local pr = priorities[p.Name] or "Neutral"
+			local row = record.row
+			row.LayoutOrder = i
+			row.Visible = query == "" or record.lowerName:find(query, 1, true) ~= nil
+			row.BackgroundTransparency = p == selectedPlayer and 0.85 or 1
+			if p == selectedPlayer then row.BackgroundColor3 = T.Accent end
+			record.name.TextColor3 = PRIO_COLORS[pr]
+			record.team.Text = p.Team and p.Team.Name or "None"
+			record.priority.Text = pr
+			record.priority.TextColor3 = PRIO_COLORS[pr]
 		end
+		for p in pairs(rows) do if not seen[p] then removeRow(p) end end
 	end
 	search:GetPropertyChangedSignal("Text"):Connect(function()
 		filter = search.Text
 		refresh()
 	end)
-	Players.PlayerAdded:Connect(refresh)
-	Players.PlayerRemoving:Connect(function(p)
+	local added = Players.PlayerAdded:Connect(refresh)
+	local removing = Players.PlayerRemoving:Connect(function(p)
 		if selectedPlayer == p then selectedPlayer = nil end
+		removeRow(p)
 		task.defer(refresh)
+	end)
+	gui.Destroying:Connect(function()
+		listDestroyed = true
+		added:Disconnect(); removing:Disconnect()
+		table.clear(rows)
 	end)
 	refresh()
 end
@@ -2412,42 +2491,62 @@ do
 	makeDraggable(wm, wm)
 
 	local Stats = game:GetService("Stats")
-	local frames, fpsAccum, pingCache = 0, 0, 0
-	local refreshAccum = 0
-	local serverStats = Stats.Network and Stats.Network.ServerStatsItem
-	local pingStat = serverStats and serverStats["Data Ping"]
-	RunService.RenderStepped:Connect(function(dt)
-		frames += 1
-		fpsAccum += dt
-		refreshAccum += dt
-		if pingStat then
-			local ok, v = pcall(function() return pingStat:GetValue() end)
-			if ok and v then pingCache = math.floor(v) end
+	local frames, fpsAccum, refreshAccum, pingCache = 0, 0, 0, nil
+	local watermarkConnection
+	local function syncWatermark()
+		wm.Visible = hudState.watermark
+		wmFps.Visible = hudState.watermark and hudState.fps
+		wmPing.Visible = hudState.watermark and hudState.ping
+		wmSep2.Visible = hudState.watermark and (hudState.fps or hudState.ping)
+		wmSep3.Visible = hudState.watermark and hudState.ping and hudState.fps
+		if not hudState.fps then wmFps.Text = "FPS: --" end
+		if not hudState.ping then wmPing.Text = "Ping: --" end
+		local needed = hudState.watermark and (hudState.fps or hudState.ping)
+		if not needed then
+			if watermarkConnection then watermarkConnection:Disconnect(); watermarkConnection = nil end
+			frames, fpsAccum, refreshAccum = 0, 0, 0
+			return
 		end
-		if refreshAccum >= math.max(hudState.refresh, 0.05) then
-			local fps = math.floor(frames / fpsAccum + 0.5)
-			frames, fpsAccum = 0, 0
-			refreshAccum = 0
-			wmFps.Text = hudState.fps and ("FPS: " .. fps) or "FPS: --"
-			wmPing.Text = hudState.ping and ("Ping: " .. pingCache) or "Ping: --"
-			wmFps.Visible = hudState.watermark and hudState.fps
-			wmPing.Visible = hudState.watermark and hudState.ping
-			wmSep2.Visible = hudState.watermark and (hudState.fps or hudState.ping)
-			wmSep3.Visible = hudState.watermark and hudState.ping and hudState.fps
-			wm.Visible = hudState.watermark
-		end
+		if watermarkConnection then return end
+		frames, fpsAccum, refreshAccum = 0, 0, math.huge
+		watermarkConnection = RunService.RenderStepped:Connect(function(dt)
+			frames = frames + 1
+			fpsAccum = fpsAccum + dt
+			refreshAccum = refreshAccum + dt
+			if refreshAccum < math.max(hudState.refresh, 0.05) then return end
+			if hudState.fps and fpsAccum > 0 then
+				local label = "FPS: " .. math.floor(frames / fpsAccum + 0.5)
+				if wmFps.Text ~= label then wmFps.Text = label end
+			end
+			if hudState.ping then
+				local ok, v = pcall(function()
+					local network = Stats:FindFirstChild("Network")
+					local server = network and network:FindFirstChild("ServerStatsItem")
+					local item = server and server:FindFirstChild("Data Ping")
+					return item and item:GetValue()
+				end)
+				if ok and type(v) == "number" then pingCache = math.floor(v) end
+				local label = "Ping: " .. tostring(pingCache or "--")
+				if wmPing.Text ~= label then wmPing.Text = label end
+			end
+			frames, fpsAccum, refreshAccum = 0, 0, 0
+		end)
+	end
+	gui.Destroying:Connect(function()
+		if watermarkConnection then watermarkConnection:Disconnect(); watermarkConnection = nil end
 	end)
-
-	hud:Toggle("Watermark", false, function(v)
-		hudState.watermark = v
-		wm.Visible = v
-	end)
+	local function changeWatermark(key, v)
+		hudState[key] = v
+		syncWatermark()
+	end
+	hud:Toggle("Watermark", false, function(v) changeWatermark("watermark", v) end)
 	hud:Label("Options")
-	hud:Toggle("FPS", false, function(v) hudState.fps = v end)
-	hud:Toggle("Ping", false, function(v) hudState.ping = v end)
+	hud:Toggle("FPS", false, function(v) changeWatermark("fps", v) end)
+	hud:Toggle("Ping", false, function(v) changeWatermark("ping", v) end)
 	hud:Slider("Refresh Rate", { Min = 0, Max = 1, Default = 0, Decimals = 1, Suffix = "s" }, function(v)
 		hudState.refresh = v
 	end)
+	syncWatermark()
 	hud:Toggle("Keybind List", true, function(v) kbFrame.Visible = v end)
 
 	local th = Section(R, "Theming")
@@ -2865,10 +2964,9 @@ do
 		wallcheck = true, players = true, bots = true,
 		drawFov = false, fovColor = Color3.fromRGB(205, 70, 70),
 	}
-	local W = { noRecoil = false, noSpread = false, wallbang = false }
+	local W = { noRecoil = false, noSpread = false }
 	local stats = { calls = 0, redirected = 0, last = "idle", error = nil,
-		recoil = "disabled", spread = "disabled", silent = "disabled",
-		wallbang = "disabled", wallbangAttempts = 0 }
+		recoil = "disabled", spread = "disabled", silent = "disabled" }
 	local destroyed, scanning, installed = false, false, false
 	local fireRifle, currentTool, readyTool
 	local lastScan = -math.huge
@@ -2939,18 +3037,7 @@ do
 		local hit = workspace.Raycast(workspace, origin, delta, params)
 		return not hit or hit.Instance.IsDescendantOf(hit.Instance, model)
 	end
-	-- A blocked shot is an experiment, not proof of server-side penetration.
-	-- Only classify the map's voxel geometry / Terrain as a wall.
-	local function blockedByWorld(origin, part)
-		local delta = part.Position - origin
-		if delta.Magnitude < 0.001 then return false end
-		local hit = workspace.Raycast(workspace, origin, delta, params)
-		if not hit then return false end
-		local instance = hit.Instance
-		local world = workspace.FindFirstChild(workspace, "VoxelWorld")
-		return instance == workspace.Terrain or (world ~= nil and instance.IsDescendantOf(instance, world))
-	end
-	local function pickTarget(muzzle, head, blockedOnly)
+	local function pickTarget(muzzle, head)
 		local camera, char = workspace.CurrentCamera, LP.Character
 		if not camera or not char or CFG.fov <= 0 then return nil end
 		local hum = char.FindFirstChildOfClass(char, "Humanoid")
@@ -2971,9 +3058,7 @@ do
 			if not onScreen or projected.Z <= 0 then return end
 			local distance = (Vector2.new(projected.X, projected.Y) - center).Magnitude
 			if distance > bestDistance then return end
-			if blockedOnly then
-				if model.GetAttribute(model, "Protected") == true or not blockedByWorld(muzzle, part) then return end
-			elseif CFG.wallcheck and (not visibleFrom(origin, part, model)
+			if CFG.wallcheck and (not visibleFrom(origin, part, model)
 				or not visibleFrom(muzzle, part, model)) then return end
 			best, bestDistance = part, distance
 		end
@@ -3009,23 +3094,14 @@ do
 			return false, "hit chance"
 		end
 		local head = CFG.headChance > 0 and rng.NextNumber(rng, 0, 100) < CFG.headChance
-		local part, origin, blocked
-		if W.wallbang then
-			part, origin = pickTarget(args[1], head, true)
-			blocked = part ~= nil
-		end
-		if not part and CFG.enabled then part, origin = pickTarget(args[1], head, false) end
-		if not part then return false, W.wallbang and "no blocked target" or "no valid target" end
+		local part, origin = pickTarget(args[1], head)
+		if not part then return false, "no valid target" end
 		local point = part.Position
 		local delta, reference = point - args[1], point - origin
 		if delta.Magnitude < 0.001 or reference.Magnitude < 0.001 then return false, "zero direction" end
 		-- Both directions in the dump are post-drop directions. No invented speed,
 		-- gravity constant or sniper/shotgun protocol. Keep time, muzzle and cone.
 		args[2], args[4] = delta.Unit, reference.Unit
-		if blocked then
-			stats.wallbangAttempts = stats.wallbangAttempts + 1
-			return true, "wallbang attempt (server result unknown)"
-		end
 		return true, "redirected"
 	end
 
@@ -3035,7 +3111,7 @@ do
 			and type(getnamecallmethod) == "function", "namecall hook APIs unavailable")
 		local old
 		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-			if not destroyed and (CFG.enabled or W.wallbang) and self == fireRifle and getnamecallmethod() == "FireServer" then
+			if not destroyed and CFG.enabled and self == fireRifle and getnamecallmethod() == "FireServer" then
 				stats.calls = stats.calls + 1
 				local args = table.pack(...)
 				local ok, changed, reason = pcall(redirectRifle, args)
@@ -3181,15 +3257,11 @@ do
 	local function refresh()
 		if destroyed or scanning then return end
 		local remote = resolveRemote()
-		if CFG.enabled or W.wallbang then
+		if CFG.enabled then
 			if remote then
 				local ok, err = pcall(installSilent)
-				if CFG.enabled then status("silent", ok and "hook ready" or tostring(err)) end
-				if W.wallbang then status("wallbang", ok and "experimental hook ready; penetration unverified" or tostring(err)) end
-			else
-				if CFG.enabled then status("silent", "waiting for FireRifle") end
-				if W.wallbang then status("wallbang", "waiting for FireRifle") end
-			end
+				status("silent", ok and "hook ready" or tostring(err))
+			else status("silent", "waiting for FireRifle") end
 		end
 		if not W.noRecoil and not W.noSpread then return end
 		if not currentTool or not remote then
@@ -3212,7 +3284,7 @@ do
 	end
 
 	local heartbeat = RunService.Heartbeat:Connect(function()
-		if destroyed or not (CFG.enabled or W.wallbang or W.noRecoil or W.noSpread) then return end
+		if destroyed or not (CFG.enabled or W.noRecoil or W.noSpread) then return end
 		local char = LP.Character
 		local tool = char and char:FindFirstChildOfClass("Tool")
 		if tool ~= currentTool then
@@ -3252,17 +3324,6 @@ do
 			lastScan = -math.huge
 		else status("recoil", "disabled") end
 	end
-	callbacks.Wallbang = function(on)
-		if destroyed then return end
-		W.wallbang = on == true
-		stats.wallbangAttempts = 0
-		if W.wallbang then
-			lastScan = -math.huge
-			status("wallbang", "enabled (experimental)")
-		else
-			status("wallbang", "disabled")
-		end
-	end
 	callbacks.NoSpread = function(on)
 		if destroyed then return end
 		W.noSpread = on == true
@@ -3271,7 +3332,7 @@ do
 	end
 	gui.Destroying:Connect(function()
 		destroyed = true
-		CFG.enabled, W.noRecoil, W.noSpread, W.wallbang = false, false, false, false
+		CFG.enabled, W.noRecoil, W.noSpread = false, false, false
 		heartbeat:Disconnect()
 		silentCameraConnection:Disconnect()
 		silentFovGui:Destroy()
