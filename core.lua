@@ -2536,11 +2536,69 @@ do
 		return char and char:FindFirstChildOfClass("Humanoid")
 	end
 
-	local function applyWalkSpeed()
-		local hum = getHumanoid()
-		if not hum then return end
-		hum.WalkSpeed = S.walkspeedEnabled and S.walkspeedValue or 16
+	-- CFrame movement: add only the speed above the game's normal WalkSpeed.
+	-- Leave Humanoid.WalkSpeed under the game's control.
+	local speedConnection
+	local speedCast = RaycastParams.new()
+	speedCast.FilterType = Enum.RaycastFilterType.Exclude
+	speedCast.RespectCanCollide = true
+
+	local function speedStep(dt)
+		if not S.walkspeedEnabled then return end
+		local char = LP.Character
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not hum or not root or not root:IsA("BasePart") then return end
+		if hum.Health <= 0 or hum.SeatPart or hum.Sit or hum.PlatformStand or root.Anchored then return end
+		local state = hum:GetState()
+		if state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Swimming then return end
+
+		local move = hum.MoveDirection
+		local horizontal = Vector3.new(move.X, 0, move.Z)
+		if horizontal.Magnitude < 0.001 then return end
+		local extra = math.max(0, S.walkspeedValue - hum.WalkSpeed)
+		if extra <= 0 then return end
+		local delta = horizontal * extra * math.clamp(dt, 0, 0.05)
+		local distance = delta.Magnitude
+		if distance < 0.001 then return end
+
+		-- Sweep the root volume to avoid advancing straight through walls.
+		if not S.noClip then
+			speedCast.FilterDescendantsInstances = { char }
+			speedCast.CollisionGroup = root.CollisionGroup
+			local size = root.Size * Vector3.new(0.9, 0.6, 0.9)
+			local hit = workspace:Blockcast(root.CFrame, size, delta, speedCast)
+			if hit then
+				delta = delta.Unit * math.max(0, hit.Distance - 0.05)
+			end
+		end
+		if delta.Magnitude > 0.001 then
+			root.CFrame = root.CFrame + delta
+		end
 	end
+
+	local function stopWalkSpeed()
+		if speedConnection then
+			speedConnection:Disconnect()
+			speedConnection = nil
+		end
+	end
+
+	local function applyWalkSpeed()
+		if S.walkspeedEnabled then
+			if not speedConnection then
+				speedConnection = RunService.Heartbeat:Connect(speedStep)
+			end
+		else
+			stopWalkSpeed()
+		end
+	end
+
+	gui.Destroying:Connect(function()
+		S.walkspeedEnabled = false
+		stopWalkSpeed()
+	end)
 
 	local function applyJumpPower()
 		local hum = getHumanoid()
