@@ -3361,7 +3361,19 @@ do
 	local setValue = (debug and debug.setupvalue) or setupvalue
 	local stopped, scanning = false, false
 	local tool, timing, reloadState
-	local nextScan = 0
+	local nextScan, nextReload = 0, 0
+	local scanEpoch = 0
+	local SCAN_RETRY = 8
+	local SCAN_BUDGET = 0.002
+	local RELOAD_POLL = 0.15
+	local function rateActive() return W.rapidFire and W.fireRate > 1 end
+	local function reloadActive() return W.fastReload and W.reloadSpeed > 1 end
+	local function isRifle(candidate)
+		return candidate.Name:lower():gsub("[^%w]", "") == "assaultrifle"
+	end
+	local function scanNeeded(candidate)
+		return rateActive() or (reloadActive() and not isRifle(candidate))
+	end
 	local BASE_INTERVAL = 0.1 -- observed client rifle interval, not a server limit
 	local INTERVAL_INDEX = 9 -- verified below against the dump's ten captures
 
@@ -3419,7 +3431,7 @@ do
 			and has(startReload, reload) and has(startReload, candidate)
 			and has(startReload, v[3]), v
 	end
-	local function scan(candidate)
+	local function scan(candidate, epoch)
 		local fire, reload = remotes()
 		if not fire then return nil, "waiting for rifle remotes" end
 		if type(getgc) ~= "function" or type(getValues) ~= "function" then
@@ -3428,8 +3440,19 @@ do
 		local objects = getgc()
 		if type(objects) ~= "table" then return nil, "GC returned no table" end
 		local result
+		local sliceStart = os.clock()
+		local count = 0
+		local function cancelled()
+			return stopped or epoch ~= scanEpoch or tool ~= candidate or not scanNeeded(candidate)
+		end
+		if cancelled() then return nil, "scan cancelled" end
 		for _, fn in pairs(objects) do
-			if stopped or equipped() ~= candidate then return nil, "weapon changed" end
+			count = count + 1
+			if count % 32 == 0 and os.clock() - sliceStart >= SCAN_BUDGET then
+				task.wait()
+				if cancelled() or equipped() ~= candidate then return nil, "scan cancelled" end
+				sliceStart = os.clock()
+			end
 			if type(fn) == "function" then
 				local ok, source = pcall(function() return getfenv(fn).script end)
 				-- The anonymous callback normally inherits the rifle LocalScript's environment.
@@ -3442,6 +3465,7 @@ do
 				end
 			end
 		end
+		if cancelled() or equipped() ~= candidate then return nil, "scan cancelled" end
 		if result then return result end
 		return nil, "verified rifle callback not found"
 	end
@@ -3469,9 +3493,7 @@ do
 		t.written, t.original, t.lastShot, t.multiplier = nil, nil, nil, nil
 		t.observed = readDeadline(t)
 	end
-	local function updateRate(t, now)
-		local current = readDeadline(t)
-		if current == nil then status("rapidFire", "callback changed"); return end
+	local function updateRate(t, now, current)
 		if not W.rapidFire or W.fireRate <= 1 then
 			if t.written then releaseRate(t) end
 			t.observed = readDeadline(t)
@@ -3538,17 +3560,19 @@ do
 	end
 
 	local function releaseTool()
+		scanEpoch = scanEpoch + 1
 		releaseRate(timing)
 		releaseReload()
 		timing, tool = nil, nil
-		nextScan = 0
+		nextScan, nextReload = 0, 0
 	end
 	local function speed(v)
 		return finite(v) and math.clamp(v, 1, 5) or 1
 	end
 	local heartbeat = RunService.Heartbeat:Connect(function()
 		if stopped then return end
-		if not W.rapidFire and not W.fastReload then
+		local rateOn, reloadOn = rateActive(), reloadActive()
+		if not rateOn and not reloadOn then
 			if tool then releaseTool() end
 			return
 		end
@@ -3558,55 +3582,91 @@ do
 			tool = candidate
 		end
 		if not candidate then
-			if W.rapidFire then status("rapidFire", "waiting for rifle") end
-			if W.fastReload then status("fastReload", "waiting for rifle") end
+			if rateOn then status("rapidFire", "waiting for rifle") end
+			if reloadOn then status("fastReload", "waiting for rifle") end
 			return
 		end
 		local now = os.clock()
+		-- ReloadScale is read directly by the stock rifle controller. It does
+		-- not need a GC scan for the known rifle, nor a write on every frame.
+		if reloadOn and now >= nextReload then
+			nextReload = now + RELOAD_POLL
+			if isRifle(candidate) or timing then
+				local ok, err = pcall(updateReload, candidate)
+				if not ok then status("fastReload", tostring(err)) end
+			else
+				releaseReload()
+				status("fastReload", "waiting for supported rifle")
+			end
+		end
+		if not scanNeeded(candidate) then return end
+		if timing and rateOn then
+			local current = readDeadline(timing)
+			if current == nil then
+				timing = nil
+				nextScan = now + SCAN_RETRY
+				status("rapidFire", "callback changed; retry delayed")
+			else
+				local ok, err = pcall(updateRate, timing, now, current)
+				if not ok then status("rapidFire", tostring(err)) end
+			end
+		end
 		if not timing and not scanning and now >= nextScan then
-			scanning, nextScan = true, now + 3
+			scanning, nextScan = true, now + SCAN_RETRY
+			local epoch = scanEpoch
 			task.spawn(function()
-				local ok, found, reason = pcall(scan, candidate)
+				local ok, found, reason = pcall(scan, candidate, epoch)
 				scanning = false
-				if stopped or tool ~= candidate or not (W.rapidFire or W.fastReload) then return end
+				if stopped or epoch ~= scanEpoch or tool ~= candidate or not scanNeeded(candidate) then return end
+				nextScan = os.clock() + SCAN_RETRY
 				if ok and found then timing = found
 				else
 					local message = ok and reason or tostring(found)
-					if W.rapidFire then status("rapidFire", message) end
-					if W.fastReload then status("fastReload", message) end
+					if rateActive() then status("rapidFire", message) end
+					if reloadActive() and not isRifle(candidate) then status("fastReload", message) end
 				end
 			end)
-		end
-		if timing then
-			if readDeadline(timing) == nil then
-				releaseTool()
-				return
-			end
-			local okRate, errRate = pcall(updateRate, timing, now)
-			if not okRate and W.rapidFire then status("rapidFire", tostring(errRate)) end
-			local okReload, errReload = pcall(updateReload, candidate)
-			if not okReload and W.fastReload then status("fastReload", tostring(errReload)) end
 		end
 	end)
 	Vextar.Callbacks.RapidFire = function(on)
 		if stopped then return end
+		local wasActive = rateActive()
 		W.rapidFire = on == true
-		if W.rapidFire then nextScan = 0
-		else releaseRate(timing); status("rapidFire", "disabled") end
+		if rateActive() then
+			if not wasActive then nextScan = 0 end
+		else
+			scanEpoch = scanEpoch + 1
+			releaseRate(timing)
+			status("rapidFire", W.rapidFire and "1x (stock)" or "disabled")
+		end
 	end
 	Vextar.Callbacks.FireRate = function(v)
+		local wasActive = rateActive()
 		W.fireRate = speed(v)
-		if W.fireRate == 1 then releaseRate(timing) end
+		if rateActive() then
+			if not wasActive then nextScan = 0 end
+		else
+			scanEpoch = scanEpoch + 1
+			releaseRate(timing)
+			status("rapidFire", W.rapidFire and "1x (stock)" or "disabled")
+		end
 	end
 	Vextar.Callbacks.FastReload = function(on)
 		if stopped then return end
 		W.fastReload = on == true
-		if W.fastReload then nextScan = 0
-		else releaseReload(); status("fastReload", "disabled") end
+		nextReload = 0
+		if not reloadActive() then
+			releaseReload()
+			status("fastReload", W.fastReload and "1x (stock)" or "disabled")
+		end
 	end
 	Vextar.Callbacks.ReloadSpeed = function(v)
 		W.reloadSpeed = speed(v)
-		if W.reloadSpeed == 1 then releaseReload() end
+		nextReload = 0
+		if not reloadActive() then
+			releaseReload()
+			status("fastReload", W.fastReload and "1x (stock)" or "disabled")
+		end
 	end
 	gui.Destroying:Connect(function()
 		stopped = true
