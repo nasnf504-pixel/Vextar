@@ -193,6 +193,14 @@ function M.init(Vextar, palette)
     	end, false)
     end
 
+    -- Reject a duplicate UI session before allocating new resources.
+    local coreOK, existing = pcall(function()
+        return game:GetService("CoreGui"):FindFirstChild("VextarUI")
+    end)
+    local playerGui = LP:FindFirstChildOfClass("PlayerGui")
+    assert(not (coreOK and existing) and not (playerGui and playerGui:FindFirstChild("VextarUI")),
+        "UI already running; close the previous session before starting another")
+    local cancelKeyCapture
     local gui = Instance.new("ScreenGui")
     gui.Name = "VextarUI"
     gui.ResetOnSpawn = false
@@ -220,6 +228,7 @@ function M.init(Vextar, palette)
     end)
     local dragFocus = UIS.WindowFocusReleased:Connect(clearDrag)
     gui.Destroying:Connect(function()
+        if cancelKeyCapture then cancelKeyCapture() end
     	clearDrag()
     	dragChanged:Disconnect(); dragEnded:Disconnect(); dragFocus:Disconnect()
     end)
@@ -391,9 +400,10 @@ function M.init(Vextar, palette)
     			if o.Format then return o.Format(v) end
     			return string.format("%." .. dec .. "f", v) .. (o.Suffix or "")
     		end
-    		local function set(v, fire)
+    		local function set(v, fire, skipSame)
     			v = math.clamp(v, min, max)
-    			v = math.floor(v / step + 0.5) * step
+    			v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+                if skipSame and v == value then return end
     			value = v
     			fill.Size = UDim2.fromScale((value - min) / (max - min), 1)
     			if inline then inLbl.Text = name .. ": " .. fmt(value)
@@ -417,7 +427,7 @@ function M.init(Vextar, palette)
     		local function fromX(x)
     			local a, w = bar.AbsolutePosition.X, bar.AbsoluteSize.X
     			if w <= 0 then return end
-    			set(min + (max - min) * math.clamp((x - a) / w, 0, 1), true)
+    			set(min + (max - min) * math.clamp((x - a) / w, 0, 1), true, true)
     		end
     		bindDrag(bar, nil, function(i) fromX(i.Position.X) end, true)
 
@@ -536,9 +546,21 @@ function M.init(Vextar, palette)
     				if bind.mode == "Hold" then resetBind(bind) end
     			end
     			local c, focusConnection
+                local finished = false
+                local function disconnectCapture()
+                    if finished then return false end
+                    finished = true
+                    if c then c:Disconnect() end
+                    if focusConnection then focusConnection:Disconnect() end
+                    cancelKeyCapture = nil
+                    return true
+                end
+                cancelKeyCapture = function()
+                    disconnectCapture()
+                    Vextar.Listening = false
+                end
     			local function finish(picked, cancelled)
-    				c:Disconnect()
-    				focusConnection:Disconnect()
+                    if not disconnectCapture() then return end
     				if cancelled then renderKey() else obj:Set(picked, false) end
     				task.defer(function() Vextar.Listening = false end)
     			end
@@ -935,4 +957,3 @@ function M.init(Vextar, palette)
     }
 end
 return M
-
