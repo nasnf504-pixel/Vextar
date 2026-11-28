@@ -93,4 +93,3 @@ function Watermark.attach(options)
 end
 
 return Watermark
-
