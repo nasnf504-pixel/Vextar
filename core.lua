@@ -72,9 +72,8 @@ local Vextar = {
 		SilentBots = function(on) end,
 		TriggerbotEnabled = function(on) end,
 		TriggerbotDelay = function(v) end,
-		NoRecoil = function(on)
-				LP:SetAttribute("VextarTestNoRecoil", on == true)
-		end,
+		NoRecoil = function(on) end,
+		NoSpread = function(on) end,
 
 		ESPEnabled = function(on) end,
 		ESPBoxes = function(on) end,
@@ -2095,15 +2094,9 @@ do
 	aimTarget:Toggle("Wall Check", false, function(on) Vextar.Callbacks.AimbotWallCheck(on) end)
 	aimTarget:Toggle("Draw FOV", false, function(on) Vextar.Callbacks.AimbotDrawFOV(on) end)
 
-	-- Studio-only recoil test; the actual switch is consumed by GunRecoil.
-		local weapon = Section(L, "Weapon")
-		LP:SetAttribute("VextarTestNoRecoil", false)
-		weapon:Toggle("No Recoil", false, function(on)
-			Vextar.Callbacks.NoRecoil(on)
-		end)
-		gui.Destroying:Connect(function()
-			LP:SetAttribute("VextarTestNoRecoil", false)
-		end)
+	local weapon = Section(L, "Weapon")
+	weapon:Toggle("No Recoil", false, function(on) Vextar.Callbacks.NoRecoil(on) end)
+	weapon:Toggle("No Spread", false, function(on) Vextar.Callbacks.NoSpread(on) end)
 
 	local trig = Section(R, "Triggerbot")
 	local trigEnabled = trig:Toggle("Enabled", false, function(on) Vextar.Callbacks.TriggerbotEnabled(on) end)
@@ -2778,7 +2771,7 @@ do
 end
 
 --// ============================================================
---// Combat: Silent Aimbot (Voxel Wars test)
+--// Combat: Voxel Wars Assault Rifle (dump-matched)
 --// ============================================================
 do
 	local RS = game:GetService("ReplicatedStorage")
@@ -2787,7 +2780,22 @@ do
 		wallcheck = true, players = true, bots = true,
 		drawFov = false, fovColor = Color3.fromRGB(205, 70, 70),
 	}
-	-- Independent visual overlay; does not change aiming or shot logic.
+	local W = { noRecoil = false, noSpread = false }
+	local stats = { calls = 0, redirected = 0, last = "idle", error = nil,
+		recoil = "disabled", spread = "disabled", silent = "disabled" }
+	local destroyed, scanning, installed = false, false, false
+	local fireRifle, currentTool, readyTool
+	local lastScan = -math.huge
+	local trackedRecoil = setmetatable({}, { __mode = "k" })
+	local coneHooks, shotHooks, stepHooks = {}, {}, {}
+	local readyCone, readyRecoil = false, false
+	local getUpvalues = (debug and debug.getupvalues) or getupvalues
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+	local rng = Random.new()
+
+	-- The existing FOV overlay is kept unchanged.
 	local silentFovGui = mk("ScreenGui", {
 		Name = "VextarSilentFOVOverlay", ResetOnSpawn = false, IgnoreGuiInset = true,
 		DisplayOrder = gui.DisplayOrder - 1, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -2809,194 +2817,301 @@ do
 	end
 	local silentCameraConnection = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(updateSilentFov)
 	updateSilentFov()
-	local FIRE = {}
-	local Ballistics
-	local installed = false
-	local destroyed = false
-	local installing = false
-	local lastAttempt = -math.huge
-	local lastReport = 0
-	local dependencyFolder, dependencyModule
-	local stats = { calls = 0, redirected = 0, last = "idle", error = nil }
-	local weaponNames = { "FireRifle", "FireSMG", "FireLMG", "FirePistol", "FireDMR", "FireSniper", "FireShotgun" }
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
 
-	local function alive(model)
-		local hum = model:FindFirstChildOfClass("Humanoid")
-		return hum and hum.Health > 0 and model:GetAttribute("Alive") ~= false
+	local function status(key, value)
+		if stats[key] == value then return end
+		stats[key] = value
+		print("[Vextar/Weapon] " .. key .. ": " .. tostring(value))
 	end
 
-	local function pick()
-		local cam = workspace.CurrentCamera
-		if not cam or CFG.fov <= 0 then return nil end
-		local center, best, bestDist = cam.ViewportSize / 2, nil, CFG.fov
-		local myTeam = tostring(LP.Team)
+	local function resolveRemote()
+		local voxel = RS:FindFirstChild("Voxel")
+		local remotes = voxel and voxel:FindFirstChild("Remotes")
+		local remote = remotes and remotes:FindFirstChild("FireRifle")
+		fireRifle = remote and remote:IsA("RemoteEvent") and remote or nil
+		return fireRifle
+	end
+
+	-- Dot-call Instance methods here: do not overwrite the active __namecall
+	-- method while processing FireServer in executors without setnamecallmethod.
+	local function validPart(model, name)
+		local part = model.FindFirstChild(model, name)
+		return part and part.IsA(part, "BasePart") and part or nil
+	end
+	local function targetPart(model, head)
+		if head then
+			local part = validPart(model, "Head")
+			if part then return part end
+		end
+		return validPart(model, "UpperTorso") or validPart(model, "Torso")
+			or validPart(model, "LowerTorso") or validPart(model, "HumanoidRootPart")
+			or validPart(model, "Head")
+	end
+	local function visibleFrom(origin, part, model)
+		local delta = part.Position - origin
+		if delta.Magnitude < 0.001 then return false end
+		local hit = workspace.Raycast(workspace, origin, delta, params)
+		return not hit or hit.Instance.IsDescendantOf(hit.Instance, model)
+	end
+	local function pickTarget(muzzle, head)
+		local camera, char = workspace.CurrentCamera, LP.Character
+		if not camera or not char or CFG.fov <= 0 then return nil end
+		local hum = char.FindFirstChildOfClass(char, "Humanoid")
+		if not hum or hum.Health <= 0 then return nil end
+		local origin = camera.CFrame.Position
+		local center = camera.ViewportSize * 0.5
+		local best, bestDistance = nil, CFG.fov
+		params.FilterDescendantsInstances = { char, camera }
 		local function consider(model)
-			local root = model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart")
-			if not root or not alive(model) then return end
-			local p, on = cam:WorldToViewportPoint(root.Position)
-			if not on then return end
-			local d = (Vector2.new(p.X, p.Y) - center).Magnitude
-			if d >= bestDist then return end
-			if CFG.wallcheck then
-				local excluded = { model }
-				if LP.Character then table.insert(excluded, LP.Character) end
-				params.FilterDescendantsInstances = excluded
-				if workspace:Raycast(cam.CFrame.Position, root.Position - cam.CFrame.Position, params) then return end
-			end
-			best, bestDist = model, d
+			if not model or model == char or not model.IsA(model, "Model") then return end
+			local h = model.FindFirstChildOfClass(model, "Humanoid")
+			if not h or h.Health <= 0 or model.GetAttribute(model, "Alive") == false then return end
+			local part = targetPart(model, head)
+			if not part then return end
+			local point = part.Position
+			if (point - origin).Magnitude > 500 or (point - muzzle).Magnitude > 500 then return end
+			local projected, onScreen = camera.WorldToViewportPoint(camera, point)
+			if not onScreen or projected.Z <= 0 then return end
+			local distance = (Vector2.new(projected.X, projected.Y) - center).Magnitude
+			if distance > bestDistance then return end
+			if CFG.wallcheck and (not visibleFrom(origin, part, model)
+				or not visibleFrom(muzzle, part, model)) then return end
+			best, bestDistance = part, distance
 		end
 		if CFG.players then
-			for _, pl in ipairs(Players:GetPlayers()) do
-				if pl ~= LP and pl.Character and (pl.Team == nil or pl.Team ~= LP.Team) then consider(pl.Character) end
+			for _, player in ipairs(Players.GetPlayers(Players)) do
+				local sameTeam = LP.Team ~= nil and player.Team == LP.Team and not LP.Neutral and not player.Neutral
+				if player ~= LP and not sameTeam then consider(player.Character) end
 			end
 		end
-		local rigs = CFG.bots and workspace:FindFirstChild("BotRigs")
-		if rigs then
-			for _, m in ipairs(rigs:GetChildren()) do
-				if m:GetAttribute("Team") ~= myTeam then consider(m) end
+		-- BotRigs/Team is retained from the original core.lua; not in the rifle dump.
+		if CFG.bots then
+			local rigs = workspace.FindFirstChild(workspace, "BotRigs")
+			if rigs then
+				for _, model in ipairs(rigs.GetChildren(rigs)) do
+					local team = model.GetAttribute(model, "Team")
+					if not LP.Team or team == nil or (tostring(team) ~= LP.Team.Name and tostring(team) ~= tostring(LP.Team)) then
+						consider(model)
+					end
+				end
 			end
 		end
-		return best
+		return best, origin
 	end
 
-	local function rewrite(name, a, count)
-		local muzzle = a[1]
-		if typeof(muzzle) ~= "Vector3" or typeof(a[2]) ~= "Vector3" then return false, "unexpected shot arguments" end
-		if math.random(100) > CFG.hitChance then return false, "hit chance roll" end
-		local model = pick()
-		if not model then return false, "no valid target" end
-		local part = model:FindFirstChild(math.random(100) <= CFG.headChance and "Head" or "UpperTorso")
-		if not part or not part:IsA("BasePart") then return false, "target part missing" end
-
-		local speed, arc = Ballistics.SPEED or 1700, nil
-		if name == "FireSniper" then
-			local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
-			speed = Ballistics.RIFLE_SPEED * ((tool and tonumber(tool:GetAttribute("GsVelocity"))) or 1)
-			arc = Ballistics.RIFLE_ARC
+	local function redirectRifle(args)
+		-- FireRifle(muzzle, direction, serverTime, referenceDirection, cone)
+		-- Only the five-argument signature observed in the supplied dump is handled.
+		if args.n ~= 5 or typeof(args[1]) ~= "Vector3" or typeof(args[2]) ~= "Vector3"
+			or type(args[3]) ~= "number" or typeof(args[4]) ~= "Vector3" or type(args[5]) ~= "number" then
+			return false, "unexpected FireRifle signature"
 		end
-
-		local point = part.Position + Vector3.new(math.random(-12, 12), math.random(-12, 12), math.random(-12, 12)) / 100
-		local root = model:FindFirstChild("HumanoidRootPart")
-		if root and root.AssemblyLinearVelocity.Magnitude > 0.5 then
-			local dist = (point - muzzle).Magnitude
-			local ok, t = pcall(Ballistics.flightTime, dist, speed, arc)
-			point += root.AssemblyLinearVelocity * (ok and t or dist / speed)
+		if CFG.hitChance <= 0 or rng.NextNumber(rng, 0, 100) >= CFG.hitChance then
+			return false, "hit chance"
 		end
-
-		local delta = point - muzzle
-		if delta.Magnitude <= 0.001 then return false, "zero direction" end
-		local plain = delta.Unit
-		local aim = plain
-		if name == "FireSniper" then
-			local ok, v = pcall(Ballistics.launch, muzzle, point, speed, arc)
-			if ok and typeof(v) == "Vector3" and v.Magnitude > 0.5 then aim = v.Unit end
-		end
-
-		if name == "FireShotgun" then
-			for i = 3, count do if typeof(a[i]) == "Vector3" then a[i] = plain end end
-		else
-			a[2] = aim
-			if typeof(a[4]) == "Vector3" then a[4] = plain end
-			if typeof(a[5]) == "number" then a[5] = 0 end
-		end
+		local head = CFG.headChance > 0 and rng.NextNumber(rng, 0, 100) < CFG.headChance
+		local part, origin = pickTarget(args[1], head)
+		if not part then return false, "no valid target" end
+		local point = part.Position
+		local delta, reference = point - args[1], point - origin
+		if delta.Magnitude < 0.001 or reference.Magnitude < 0.001 then return false, "zero direction" end
+		-- Both directions in the dump are post-drop directions. No invented speed,
+		-- gravity constant or sniper/shotgun protocol. Keep time, muzzle and cone.
+		args[2], args[4] = delta.Unit, reference.Unit
 		return true, "redirected"
 	end
 
-	local function refreshDependencies()
-		local voxel = RS:FindFirstChild("Voxel")
-		local remotes = voxel and voxel:FindFirstChild("Remotes")
-		local ballisticModule = voxel and voxel:FindFirstChild("Ballistics")
-		if not remotes or not ballisticModule then
-			table.clear(FIRE)
-			dependencyFolder, dependencyModule, Ballistics = nil, nil, nil
-			return false, "waiting for Voxel.Remotes / Ballistics"
-		end
-		if dependencyModule ~= ballisticModule or not Ballistics then
-			Ballistics = require(ballisticModule)
-			assert(type(Ballistics) == "table", "Ballistics did not return a table")
-			dependencyModule = ballisticModule
-		end
-		local mapped = {}
-		for _, n in ipairs(weaponNames) do
-			local r = remotes:FindFirstChild(n)
-			if r then mapped[r] = n end
-		end
-		FIRE = mapped
-		dependencyFolder = remotes
-		if not next(FIRE) then return false, "waiting for weapon remotes" end
-		return true
-	end
-
-	local function install()
+	local function installSilent()
 		if installed then return end
 		assert(type(hookmetamethod) == "function" and type(newcclosure) == "function"
-			and type(getnamecallmethod) == "function" and type(setnamecallmethod) == "function",
-			"required hook APIs unavailable")
-		if destroyed then return end
+			and type(getnamecallmethod) == "function", "namecall hook APIs unavailable")
 		local old
 		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-			if CFG.enabled and not destroyed then
-				local method = getnamecallmethod()
-				local name = method == "FireServer" and FIRE[self]
-				if name and Ballistics then
-					stats.calls += 1
-					local a = table.pack(...)
-					local ok, changed, reason = pcall(rewrite, name, a, a.n)
-					setnamecallmethod(method)
-					if ok then
-						stats.last = name .. ": " .. tostring(reason)
-						if changed then
-							stats.redirected += 1
-							return old(self, table.unpack(a, 1, a.n))
-						end
-					else
-						stats.error = tostring(changed)
-						stats.last = name .. ": rewrite error"
+			if not destroyed and CFG.enabled and self == fireRifle and getnamecallmethod() == "FireServer" then
+				stats.calls = stats.calls + 1
+				local args = table.pack(...)
+				local ok, changed, reason = pcall(redirectRifle, args)
+				if type(setnamecallmethod) == "function" then pcall(setnamecallmethod, "FireServer") end
+				if ok then
+					stats.last = reason
+					if changed then
+						stats.redirected = stats.redirected + 1
+						return old(self, table.unpack(args, 1, args.n))
 					end
+				else
+					stats.error = tostring(changed)
 				end
 			end
 			return old(self, ...)
 		end))
 		installed = true
-		print("[Vextar/Silent] hook installed")
+	end
+
+	local function upvalues(fn)
+		if type(getUpvalues) ~= "function" then return nil end
+		local ok, values = pcall(getUpvalues, fn)
+		return ok and type(values) == "table" and values or nil
+	end
+	local function recoilObject(value)
+		if type(value) ~= "table" then return false end
+		local ok, valid = pcall(function()
+			return type(value.pitch) == "number" and type(value.yaw) == "number"
+				and type(value.shot) == "function" and type(value.step) == "function" and type(value.cool) == "function"
+		end)
+		return ok and valid
+	end
+	local function isCone(fn, tool)
+		local values = upvalues(fn)
+		if not values then return false end
+		local hasTool, hasViewmodel = false, false
+		for _, value in pairs(values) do
+			if value == tool then hasTool = true end
+			if type(value) == "table" then
+				local ok, matched = pcall(function()
+					return type(value.hipBloom) == "function" and type(value.hipSpread) == "function"
+				end)
+				if ok and matched then hasViewmodel = true end
+			end
+		end
+		return hasTool and hasViewmodel
+	end
+	local function installCone(fn)
+		if coneHooks[fn] then return end
+		local old
+		old = hookfunction(fn, newcclosure(function(...)
+			if not destroyed and W.noSpread then return 0 end
+			return old(...)
+		end))
+		coneHooks[fn] = true
+	end
+	local function zeroRecoil(object)
+		return pcall(function() object.pitch = 0; object.yaw = 0 end)
+	end
+	local function recoilActive(object)
+		return not destroyed and W.noRecoil and trackedRecoil[object] == true
+	end
+	local function installRecoil(object)
+		local shot, step = object.shot, object.step
+		trackedRecoil[object] = true
+		if not shotHooks[shot] then
+			local oldShot
+			oldShot = hookfunction(shot, newcclosure(function(self, ...)
+				if recoilActive(self) and zeroRecoil(self) then return end
+				return oldShot(self, ...)
+			end))
+			shotHooks[shot] = true
+		end
+		if not stepHooks[step] then
+			local oldStep
+			oldStep = hookfunction(step, newcclosure(function(self, ...)
+				if recoilActive(self) then
+					-- Let the existing recoil state decay, but do not apply its camera rotation.
+					oldStep(self, ...)
+					zeroRecoil(self)
+					return 0, 0, 0
+				end
+				return oldStep(self, ...)
+			end))
+			stepHooks[step] = true
+		end
+		zeroRecoil(object)
+	end
+
+	local function inspectShoot(fn, tool, remote)
+		local values = upvalues(fn)
+		if not values then return nil end
+		local hasRemote, hasTool, recoil, cone = false, false, nil, nil
+		for _, value in pairs(values) do
+			if value == remote then hasRemote = true end
+			if value == tool then hasTool = true end
+			if recoilObject(value) then recoil = value end
+		end
+		if not hasRemote or not hasTool or not recoil then return nil end
+		for _, value in pairs(values) do
+			if type(value) == "function" and isCone(value, tool) then cone = value; break end
+		end
+		if cone then return recoil, cone end
+		return nil
+	end
+
+	local function scanWeapon(tool, remote)
+		assert(type(getgc) == "function" and type(getUpvalues) == "function"
+			and type(hookfunction) == "function" and type(newcclosure) == "function", "GC/upvalue/function hook APIs unavailable")
+		local objects = getgc()
+		for _, fn in pairs(objects) do
+			if destroyed then return end
+			if type(fn) == "function" then
+				local ok, source = pcall(function() return getfenv(fn).script end)
+				if not ok then source = nil end
+				local matches = typeof(source) == "Instance" and source.Parent == tool
+				if not matches and debug and type(debug.info) == "function" then
+					local nameOK, name = pcall(debug.info, fn, "n")
+					matches = nameOK and name == "shoot"
+				end
+				if matches then
+					local object, cone = inspectShoot(fn, tool, remote)
+					if object and cone then
+						if W.noRecoil then
+							local good, err = pcall(installRecoil, object)
+							readyRecoil = good
+							status("recoil", good and "hook ready" or tostring(err))
+						end
+						if W.noSpread then
+							local good, err = pcall(installCone, cone)
+							readyCone = good
+							status("spread", good and "hook ready" or tostring(err))
+						end
+						readyTool = tool
+						return true
+					end
+				end
+			end
+		end
+		return false
 	end
 
 	local function refresh()
-		if installing or destroyed then return end
-		installing = true
-		lastAttempt = os.clock()
+		if destroyed or scanning then return end
+		local remote = resolveRemote()
+		if CFG.enabled then
+			if remote then
+				local ok, err = pcall(installSilent)
+				status("silent", ok and "hook ready" or tostring(err))
+			else status("silent", "waiting for FireRifle") end
+		end
+		if not W.noRecoil and not W.noSpread then return end
+		if not currentTool or not remote then
+			if W.noRecoil then status("recoil", "waiting for rifle") end
+			if W.noSpread then status("spread", "waiting for rifle") end
+			return
+		end
+		if readyTool == currentTool and (not W.noRecoil or readyRecoil) and (not W.noSpread or readyCone) then return end
+		scanning = true
+		local tool = currentTool
 		task.spawn(function()
-			local ok, ready, reason = pcall(refreshDependencies)
-			if not destroyed and CFG.enabled then
-				if not ok then
-					stats.error = tostring(ready)
-				elseif not ready then
-					stats.last = tostring(reason)
-				else
-					local hookOK, hookErr = pcall(install)
-					if not hookOK then stats.error = tostring(hookErr) end
-				end
+			local ok, found = pcall(scanWeapon, tool, remote)
+			if not destroyed and (not ok or not found) then
+				local reason = ok and "verified rifle closure not found" or tostring(found)
+				if W.noRecoil then status("recoil", reason) end
+				if W.noSpread then status("spread", reason) end
 			end
-			installing = false
+			scanning = false
 		end)
 	end
 
 	local heartbeat = RunService.Heartbeat:Connect(function()
-		if destroyed or not CFG.enabled then return end
+		if destroyed or not (CFG.enabled or W.noRecoil or W.noSpread) then return end
+		local char = LP.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		if tool ~= currentTool then
+			currentTool, readyTool = tool, nil
+			readyCone, readyRecoil = false, false
+			lastScan = -math.huge
+		end
 		local now = os.clock()
-		if now - lastAttempt >= 2 then refresh() end
-		if now - lastReport >= 5 then
-			lastReport = now
-			local count = 0
-			for _ in pairs(FIRE) do count += 1 end
-			print(string.format("[Vextar/Silent] hook=%s remotes=%d calls=%d redirected=%d last=%s",
-				tostring(installed), count, stats.calls, stats.redirected, stats.last))
-			if stats.error then
-				warn("[Vextar/Silent] " .. stats.error)
-				stats.error = nil
-			end
+		if now - lastScan >= 2 then
+			lastScan = now
+			refresh()
 		end
 	end)
 
@@ -3004,38 +3119,47 @@ do
 	callbacks.SilentEnabled = function(on)
 		if destroyed then return end
 		CFG.enabled = on == true
-		if CFG.enabled then
-			stats.calls, stats.redirected, stats.last, stats.error = 0, 0, "enabled", nil
-			lastReport = os.clock()
-			refresh()
-		end
+		stats.calls, stats.redirected, stats.error = 0, 0, nil
+		stats.last = CFG.enabled and "enabled" or "disabled"
+		if CFG.enabled then lastScan = -math.huge else status("silent", "disabled") end
 	end
-	callbacks.SilentFOV = function(v)
-		CFG.fov = math.clamp(v, 0, 500)
-		updateSilentFov()
-	end
-	callbacks.SilentDrawFOV = function(on)
-		CFG.drawFov = on == true
-		updateSilentFov()
-	end
-	callbacks.SilentFOVColor = function(color)
-		CFG.fovColor = color
-		updateSilentFov()
-	end
+	callbacks.SilentFOV = function(v) CFG.fov = math.clamp(v, 0, 500); updateSilentFov() end
+	callbacks.SilentDrawFOV = function(on) CFG.drawFov = on == true; updateSilentFov() end
+	callbacks.SilentFOVColor = function(color) CFG.fovColor = color; updateSilentFov() end
 	callbacks.SilentHitChance = function(v) CFG.hitChance = math.clamp(v, 0, 100) end
 	callbacks.SilentHeadChance = function(v) CFG.headChance = math.clamp(v, 0, 100) end
 	callbacks.SilentWallCheck = function(on) CFG.wallcheck = on == true end
 	callbacks.SilentPlayers = function(on) CFG.players = on == true end
 	callbacks.SilentBots = function(on) CFG.bots = on == true end
+	callbacks.NoRecoil = function(on)
+		if destroyed then return end
+		W.noRecoil = on == true
+		if W.noRecoil then
+			for object in pairs(trackedRecoil) do zeroRecoil(object) end
+			readyRecoil = false
+			lastScan = -math.huge
+		else status("recoil", "disabled") end
+	end
+	callbacks.NoSpread = function(on)
+		if destroyed then return end
+		W.noSpread = on == true
+		if W.noSpread then readyCone = false; lastScan = -math.huge
+		else status("spread", "disabled") end
+	end
 	gui.Destroying:Connect(function()
 		destroyed = true
-		CFG.enabled = false
+		CFG.enabled, W.noRecoil, W.noSpread = false, false, false
 		heartbeat:Disconnect()
 		silentCameraConnection:Disconnect()
 		silentFovGui:Destroy()
+		table.clear(trackedRecoil)
+		-- Hooks remain transparent pass-throughs after shutdown. Do not remove
+		-- someone else's later hook from the same function/metamethod chain.
 	end)
 	Vextar.Silent = CFG
 	Vextar.SilentDiagnostics = stats
+	Vextar.Weapon = W
+	Vextar.WeaponDiagnostics = stats
 end
 
 return Vextar
