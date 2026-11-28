@@ -619,8 +619,20 @@ function Elements(container, path)
 	function E:Keybind(name, default, cb)
 		Vextar._onKeybindCreated(name, default)
 		local row = Frame({ Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, LayoutOrder = nxt() }, container)
-		Text({ Size = UDim2.new(1, -60, 1, 0), Text = name }, row, "Text")
-		local b = Button({ Position = UDim2.new(1, -60, 0, 0), Size = UDim2.fromOffset(60, 16), TextXAlignment = RIGHT, TextColor3 = T.Accent }, row, "Accent")
+		local bind = Binds[name]
+		-- Keep the original 16px row and use the same text-button style.
+		Text({ Size = UDim2.new(1, -170, 1, 0), Text = name }, row, "Text")
+		local b = Button({ Position = UDim2.new(1, -170, 0, 0), Size = UDim2.fromOffset(108, 16), TextXAlignment = RIGHT, TextColor3 = T.Accent, TextTruncate = Enum.TextTruncate.AtEnd }, row, "Accent")
+		local modeButton = Button({ Position = UDim2.new(1, -58, 0, 0), Size = UDim2.fromOffset(58, 16), TextXAlignment = RIGHT, TextColor3 = T.Accent }, row, "Accent")
+		bind.modeButton = modeButton
+		renderBind(bind)
+		if name ~= "Menu Bind" then
+			modeButton.MouseButton1Click:Connect(function()
+				if Vextar.Listening then return end
+				local i = table.find(BIND_MODES, bind.mode) or 1
+				updateBindMode(bind, BIND_MODES[(i % #BIND_MODES) + 1])
+			end)
+		end
 		local key = default
 		local function renderKey() b.Text = "[" .. (key and key.Name or "None") .. "]" end
 		renderKey()
@@ -872,6 +884,10 @@ makeDraggable(kbFrame, kbFrame)
 
 --// Теперь renderBind может безопасно работать с kbList
 renderBindRef = function(bind)
+	-- Update the menu even when no key is assigned and the HUD row is hidden.
+	if bind.modeButton and bind.modeButton.Parent then
+		bind.modeButton.Text = "[" .. bind.mode .. "]"
+	end
 	if not bind.row or not bind.row.Parent then
 		bind.row = Text({
 			Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X,
@@ -882,6 +898,7 @@ renderBindRef = function(bind)
 			local hit = Button({ Size = UDim2.fromScale(1, 1), Text = "" }, bind.row)
 			hit.Name = "Hit"
 			hit.MouseButton1Click:Connect(function()
+				if Vextar.Listening then return end
 				local i = table.find(BIND_MODES, bind.mode) or 1
 				local nxt = BIND_MODES[(i % #BIND_MODES) + 1]
 				if bind.name ~= "Menu Bind" then updateBindMode(bind, nxt) end
