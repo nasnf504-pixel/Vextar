@@ -191,6 +191,7 @@ function M.init(ctx)
     	local destroyed, scanning, installed = false, false, false
     	local fireRifle, currentTool, readyTool
     	local lastScan = -math.huge
+    	local lastDiagnostic = -math.huge
     	local trackedRecoil = setmetatable({}, { __mode = "k" })
     	local coneHooks, shotHooks, stepHooks = {}, {}, {}
     	local readyCone, readyRecoil = false, false
@@ -267,10 +268,11 @@ function M.init(ctx)
     		local center = camera.ViewportSize * 0.5
     		local best, bestDistance = nil, CFG.fov
     		params.FilterDescendantsInstances = { char, camera }
-    		local function consider(model)
+    		local function consider(model, isBot)
     			if not model or model == char or not model.IsA(model, "Model") then return end
     			local h = model.FindFirstChildOfClass(model, "Humanoid")
-    			if not h or h.Health <= 0 or model.GetAttribute(model, "Alive") == false then return end
+    			if model.GetAttribute(model, "Protected") == true or model.GetAttribute(model, "Alive") == false then return end
+    			if (not isBot and not h) or (h and h.Health <= 0) then return end
     			local part = targetPart(model, head)
     			if not part then return end
     			local point = part.Position
@@ -283,10 +285,13 @@ function M.init(ctx)
     				or not visibleFrom(muzzle, part, model)) then return end
     			best, bestDistance = part, distance
     		end
+    		local gameState = RS.FindFirstChild(RS, "Game")
+    		local gunGame = gameState ~= nil and gameState.GetAttribute(gameState, "GunGame") == true
+    		local myTeam = not LP.Neutral and LP.Team and LP.Team.Name or nil
     		if CFG.players then
     			for _, player in ipairs(Players.GetPlayers(Players)) do
-    				local sameTeam = LP.Team ~= nil and player.Team == LP.Team and not LP.Neutral and not player.Neutral
-    				if player ~= LP and not sameTeam then consider(player.Character) end
+    				local sameTeam = not gunGame and myTeam ~= nil and player.Team ~= nil and player.Team.Name == myTeam
+    				if player ~= LP and not sameTeam then consider(player.Character, false) end
     			end
     		end
     		-- BotRigs/Team is retained from the original core.lua; not in the rifle dump.
@@ -295,8 +300,8 @@ function M.init(ctx)
     			if rigs then
     				for _, model in ipairs(rigs.GetChildren(rigs)) do
     					local team = model.GetAttribute(model, "Team")
-    					if not LP.Team or team == nil or (tostring(team) ~= LP.Team.Name and tostring(team) ~= tostring(LP.Team)) then
-    						consider(model)
+    					if gunGame or myTeam == nil or team ~= myTeam then
+    						consider(model, true)
     					end
     				end
     			end
@@ -514,6 +519,11 @@ function M.init(ctx)
     			lastScan = -math.huge
     		end
     		local now = os.clock()
+    		if CFG.enabled and now - lastDiagnostic >= 2 then
+    			lastDiagnostic = now
+    			print(string.format("[Vextar/Silent] status=%s | calls=%d | redirected=%d | last=%s | error=%s",
+    				tostring(stats.silent), stats.calls, stats.redirected, tostring(stats.last), tostring(stats.error)))
+    		end
     		if now - lastScan >= 2 then
     			lastScan = now
     			refresh()
@@ -569,4 +579,3 @@ function M.init(ctx)
 
 end
 return M
-
