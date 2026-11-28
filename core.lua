@@ -74,6 +74,7 @@ local Vextar = {
 		TriggerbotDelay = function(v) end,
 		NoRecoil = function(on) end,
 		NoSpread = function(on) end,
+		Wallbang = function(on) end,
 		RapidFire = function(on) end,
 		FireRate = function(v) end,
 		FastReload = function(on) end,
@@ -2118,6 +2119,7 @@ do
 	local weapon = Section(L, "Weapon")
 	weapon:Toggle("No Recoil", false, function(on) Vextar.Callbacks.NoRecoil(on) end)
 	weapon:Toggle("No Spread", false, function(on) Vextar.Callbacks.NoSpread(on) end)
+	weapon:Toggle("Wallbang (Experimental)", false, function(on) Vextar.Callbacks.Wallbang(on) end)
 	weapon:Toggle("Rapid Fire", false, function(on) Vextar.Callbacks.RapidFire(on) end)
 	weapon:Slider("Fire Rate", { Min = 1, Max = 5, Default = 1, Decimals = 1, Suffix = "x" }, function(v) Vextar.Callbacks.FireRate(v) end)
 	weapon:Toggle("Fast Reload", false, function(on) Vextar.Callbacks.FastReload(on) end)
@@ -2863,9 +2865,10 @@ do
 		wallcheck = true, players = true, bots = true,
 		drawFov = false, fovColor = Color3.fromRGB(205, 70, 70),
 	}
-	local W = { noRecoil = false, noSpread = false }
+	local W = { noRecoil = false, noSpread = false, wallbang = false }
 	local stats = { calls = 0, redirected = 0, last = "idle", error = nil,
-		recoil = "disabled", spread = "disabled", silent = "disabled" }
+		recoil = "disabled", spread = "disabled", silent = "disabled",
+		wallbang = "disabled", wallbangAttempts = 0 }
 	local destroyed, scanning, installed = false, false, false
 	local fireRifle, currentTool, readyTool
 	local lastScan = -math.huge
@@ -2936,7 +2939,18 @@ do
 		local hit = workspace.Raycast(workspace, origin, delta, params)
 		return not hit or hit.Instance.IsDescendantOf(hit.Instance, model)
 	end
-	local function pickTarget(muzzle, head)
+	-- A blocked shot is an experiment, not proof of server-side penetration.
+	-- Only classify the map's voxel geometry / Terrain as a wall.
+	local function blockedByWorld(origin, part)
+		local delta = part.Position - origin
+		if delta.Magnitude < 0.001 then return false end
+		local hit = workspace.Raycast(workspace, origin, delta, params)
+		if not hit then return false end
+		local instance = hit.Instance
+		local world = workspace.FindFirstChild(workspace, "VoxelWorld")
+		return instance == workspace.Terrain or (world ~= nil and instance.IsDescendantOf(instance, world))
+	end
+	local function pickTarget(muzzle, head, blockedOnly)
 		local camera, char = workspace.CurrentCamera, LP.Character
 		if not camera or not char or CFG.fov <= 0 then return nil end
 		local hum = char.FindFirstChildOfClass(char, "Humanoid")
@@ -2957,7 +2971,9 @@ do
 			if not onScreen or projected.Z <= 0 then return end
 			local distance = (Vector2.new(projected.X, projected.Y) - center).Magnitude
 			if distance > bestDistance then return end
-			if CFG.wallcheck and (not visibleFrom(origin, part, model)
+			if blockedOnly then
+				if model.GetAttribute(model, "Protected") == true or not blockedByWorld(muzzle, part) then return end
+			elseif CFG.wallcheck and (not visibleFrom(origin, part, model)
 				or not visibleFrom(muzzle, part, model)) then return end
 			best, bestDistance = part, distance
 		end
@@ -2993,14 +3009,23 @@ do
 			return false, "hit chance"
 		end
 		local head = CFG.headChance > 0 and rng.NextNumber(rng, 0, 100) < CFG.headChance
-		local part, origin = pickTarget(args[1], head)
-		if not part then return false, "no valid target" end
+		local part, origin, blocked
+		if W.wallbang then
+			part, origin = pickTarget(args[1], head, true)
+			blocked = part ~= nil
+		end
+		if not part and CFG.enabled then part, origin = pickTarget(args[1], head, false) end
+		if not part then return false, W.wallbang and "no blocked target" or "no valid target" end
 		local point = part.Position
 		local delta, reference = point - args[1], point - origin
 		if delta.Magnitude < 0.001 or reference.Magnitude < 0.001 then return false, "zero direction" end
 		-- Both directions in the dump are post-drop directions. No invented speed,
 		-- gravity constant or sniper/shotgun protocol. Keep time, muzzle and cone.
 		args[2], args[4] = delta.Unit, reference.Unit
+		if blocked then
+			stats.wallbangAttempts = stats.wallbangAttempts + 1
+			return true, "wallbang attempt (server result unknown)"
+		end
 		return true, "redirected"
 	end
 
@@ -3010,7 +3035,7 @@ do
 			and type(getnamecallmethod) == "function", "namecall hook APIs unavailable")
 		local old
 		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-			if not destroyed and CFG.enabled and self == fireRifle and getnamecallmethod() == "FireServer" then
+			if not destroyed and (CFG.enabled or W.wallbang) and self == fireRifle and getnamecallmethod() == "FireServer" then
 				stats.calls = stats.calls + 1
 				local args = table.pack(...)
 				local ok, changed, reason = pcall(redirectRifle, args)
@@ -3156,11 +3181,15 @@ do
 	local function refresh()
 		if destroyed or scanning then return end
 		local remote = resolveRemote()
-		if CFG.enabled then
+		if CFG.enabled or W.wallbang then
 			if remote then
 				local ok, err = pcall(installSilent)
-				status("silent", ok and "hook ready" or tostring(err))
-			else status("silent", "waiting for FireRifle") end
+				if CFG.enabled then status("silent", ok and "hook ready" or tostring(err)) end
+				if W.wallbang then status("wallbang", ok and "experimental hook ready; penetration unverified" or tostring(err)) end
+			else
+				if CFG.enabled then status("silent", "waiting for FireRifle") end
+				if W.wallbang then status("wallbang", "waiting for FireRifle") end
+			end
 		end
 		if not W.noRecoil and not W.noSpread then return end
 		if not currentTool or not remote then
@@ -3183,7 +3212,7 @@ do
 	end
 
 	local heartbeat = RunService.Heartbeat:Connect(function()
-		if destroyed or not (CFG.enabled or W.noRecoil or W.noSpread) then return end
+		if destroyed or not (CFG.enabled or W.wallbang or W.noRecoil or W.noSpread) then return end
 		local char = LP.Character
 		local tool = char and char:FindFirstChildOfClass("Tool")
 		if tool ~= currentTool then
@@ -3223,6 +3252,17 @@ do
 			lastScan = -math.huge
 		else status("recoil", "disabled") end
 	end
+	callbacks.Wallbang = function(on)
+		if destroyed then return end
+		W.wallbang = on == true
+		stats.wallbangAttempts = 0
+		if W.wallbang then
+			lastScan = -math.huge
+			status("wallbang", "enabled (experimental)")
+		else
+			status("wallbang", "disabled")
+		end
+	end
 	callbacks.NoSpread = function(on)
 		if destroyed then return end
 		W.noSpread = on == true
@@ -3231,7 +3271,7 @@ do
 	end
 	gui.Destroying:Connect(function()
 		destroyed = true
-		CFG.enabled, W.noRecoil, W.noSpread = false, false, false
+		CFG.enabled, W.noRecoil, W.noSpread, W.wallbang = false, false, false, false
 		heartbeat:Disconnect()
 		silentCameraConnection:Disconnect()
 		silentFovGui:Destroy()
